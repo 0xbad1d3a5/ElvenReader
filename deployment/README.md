@@ -15,10 +15,10 @@ VM ──> 192.168.250.1:9292 ── port forward ──> 10.8.0.4:9292 (170HX, 
 | `wg-watchdog.ps1`, `install-watchdog.ps1` | Keep the 170HX tunnel up: a SYSTEM task at boot and every 5 minutes restarts or reinstalls it, removing adapters a crash left behind (what took it down on Nov 20, 2026). |
 | `install-cloudflared.ps1`, `check-public.ps1` | Put the site on the internet through a Cloudflare Tunnel (below), and check it from outside. |
 
-## Public access: https://books.example.com
+## Public access: https://reader.example.com
 
 A Cloudflare Tunnel: `cloudflared` runs in the VM as a Windows service and keeps an outbound connection to
-Cloudflare, which serves `books.example.com` over HTTPS with its own certificate and passes requests to
+Cloudflare, which serves `reader.example.com` over HTTPS with its own certificate and passes requests to
 `http://localhost:3950` in the VM.
 - **No dynamic DNS and no router port forwarding.** The DNS record is a CNAME to the tunnel
   (`<id>.cfargotunnel.com`), not to this home's IP. When the ISP changes the IP, the tunnel reconnects from the
@@ -32,16 +32,16 @@ Cloudflare, which serves `books.example.com` over HTTPS with its own certificate
 1. In the Cloudflare dashboard, go to **Networking → Tunnels** (Ctrl K, "Tunnels"). Create a tunnel (Cloudflared)
    named `ElvenReader`. Save the `eyJ...` token from its install command (the whole command is fine) to
    `E:\Hyper-V\ElvenReader-Pilot\cloudflared-token.txt`. Don't run the command on the host.
-2. On the tunnel, go to **Routes → Add route → Published application**: `books` / `example.com`, service
-   `http://localhost:3950`. This creates the `books` CNAME in DNS; don't add a DNS record by hand (a record
+2. On the tunnel, go to **Routes → Add route → Published application**: `reader` / `example.com`, service
+   `http://localhost:3950`. This creates the `reader` CNAME in DNS; don't add a DNS record by hand (a record
    without the route only gives errors).
 3. On **example.com → SSL/TLS → Edge Certificates**, turn Always Use HTTPS on and set the minimum TLS to 1.2.
-4. Run `.\install-cloudflared.ps1 -PublicUrl https://books.example.com` elevated. It:
+4. Run `.\install-cloudflared.ps1 -PublicUrl https://reader.example.com` elevated. It:
    - installs Cloudflare's signed MSI in the VM;
    - runs `cloudflared service install <token>` (a boot service that restarts itself if it fails);
    - adds the URL to `extra_urls` (links and QR codes);
    - restarts the server and deletes the token file.
-5. Run `.\check-public.ps1 -PublicUrl https://books.example.com -Token <a user token>`. It checks: a valid
+5. Run `.\check-public.ps1 -PublicUrl https://reader.example.com -Token <a user token>`. It checks: a valid
    certificate, HTTP redirected to HTTPS, no token in the page, `/` redirects to `/books`, the API refuses requests without a
    token, speech comes back as Opus, and Cloudflare doesn't cache it.
 

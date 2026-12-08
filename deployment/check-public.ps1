@@ -1,5 +1,5 @@
 # Checks the public site end to end, from the host, through Cloudflare.
-#   .\check-public.ps1 -PublicUrl https://books.example.com -Token <a user token>
+#   .\check-public.ps1 -PublicUrl https://reader.example.com -Token <a user token>
 param([Parameter(Mandatory)][string]$PublicUrl, [Parameter(Mandatory)][string]$Token)
 $u = $PublicUrl.TrimEnd("/")
 $ok = $true

@@ -1,7 +1,7 @@
 # Puts the site on the internet through a Cloudflare Tunnel: installs cloudflared in the VM as a Windows service
 # (starts at boot, nobody signs in) with the tunnel token from the Cloudflare dashboard, and adds the public URL to
 # the server's links. Run elevated on the host. The token file is deleted afterwards (the service keeps the token).
-#   .\install-cloudflared.ps1 -PublicUrl https://books.example.com
+#   .\install-cloudflared.ps1 -PublicUrl https://reader.example.com
 param(
     [Parameter(Mandatory)][string]$PublicUrl,
     [string]$VMName = "ElvenReader-Pilot",
