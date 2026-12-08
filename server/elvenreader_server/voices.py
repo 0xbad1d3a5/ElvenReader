@@ -40,6 +40,9 @@ class Voice:
     created: float = field(default_factory=time.time)
     audio_sha: str = ""
     recorded: bool = False  # set when a real recording is uploaded as the voice's reference
+    # How engines that can carry on from the clip use it (engines.base.timbre_only): "" automatic (the clip's sound
+    # and accent, or only its sound when it is in another language than the line), "full" or "timbre".
+    clone: str = ""
     # Set by the store, not persisted.
     wav_path: Path | None = field(default=None, compare=False)
 
@@ -76,6 +79,7 @@ class Voice:
             "created": self.created,
             "version": self.fingerprint,
             "recorded": self.is_recording,
+            "clone": self.clone,
         }
 
     def worker_spec(self) -> dict:
@@ -90,6 +94,8 @@ class Voice:
             "language": self.language,
             "instruct": self.instruct,
             "seed": self.seed,
+            "clone": self.clone,
+            "recorded": self.recorded,  # an uploaded recording (VoxCPM2 cleans one only when it is clearly noisy)
         }
 
     def reference_path(self) -> str | None:
@@ -113,6 +119,8 @@ class Voice:
         for part in (self.id, self.audio_sha, self.ref_text, self.language, str(self.seed), self.instruct):
             h.update(part.encode("utf-8"))
             h.update(b"\0")
+        if self.clone:  # only when set: voices without it keep their fingerprint (and their cached clips)
+            h.update(f"clone={self.clone}".encode("utf-8"))
         return h.hexdigest()[:16]
 
 
@@ -278,6 +286,12 @@ class VoiceStore:
                 new.seed = int(seed)
             else:
                 raise ValueError("seed must be a whole number or empty")
+        if "clone" in changes:
+            from .engines.base import CLONE_AUTO, CLONE_FULL, CLONE_TIMBRE
+
+            if changes["clone"] not in (None, CLONE_AUTO, CLONE_FULL, CLONE_TIMBRE):
+                raise ValueError('clone must be "", "full" or "timbre"')
+            new.clone = changes["clone"] or CLONE_AUTO
         if not new.name:
             new.name = voice.name
         if new.to_json() == voice.to_json():
@@ -312,11 +326,15 @@ class VoiceStore:
         voice = self.get(voice_id)
         if voice is None:
             return None
-        return self.add(
+        copy = self.add(
             name or f"{voice.name} (copy)", voice.wav_path, voice.ref_text, language=voice.language,
             instruct=voice.instruct, seed=voice.seed, source=voice.source, description=voice.description,
             recorded=voice.recorded,
         )
+        if copy is not None and voice.clone:
+            copy.clone = voice.clone
+            self._save(copy)
+        return copy
 
     def delete(self, voice_id: str) -> bool:
         voice = self.get(voice_id)

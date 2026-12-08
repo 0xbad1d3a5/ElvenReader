@@ -22,6 +22,7 @@ from .audio import EncodeError, SilenceTrimmer, noise_gap_db, normalize, tighten
 from .audio import encode as encode_audio
 from .cache import AudioCache, cache_key
 from .config import ServerConfig
+from .engines.base import timbre_only
 from .engines.manager import AudioChunk, Done, EngineError, EngineManager, StreamStart
 from .engines.registry import ENGINES, EngineSpec
 from .netinfo import lan_addresses
@@ -52,6 +53,15 @@ READERS_KEY = web.AppKey("readers", dict)  # reading page -> (the passage it is 
 _PUBLIC_PATHS = {"/api/ping"}
 _LOOPBACK_ONLY_PATHS = {"/"}
 _LOOPBACK = {"127.0.0.1", "::1"}
+# Headers a reverse proxy adds (Caddy, nginx, IIS ARR, Cloudflare): a request through one comes from 127.0.0.1 but is
+# from somewhere else, maybe the internet.
+_PROXY_HEADERS = ("Forwarded", "X-Forwarded-For", "X-Real-IP", "CF-Connecting-IP")
+
+
+def is_local(request: web.Request) -> bool:
+    """Whether a request is from someone at this PC: from loopback and not passed on by a reverse proxy. Only they
+    get the admin token in the page, the links page, and adding books by path."""
+    return request.remote in _LOOPBACK and not any(h in request.headers for h in _PROXY_HEADERS)
 
 
 def _json_error(status: int, detail: str) -> web.Response:
@@ -66,7 +76,7 @@ async def auth_middleware(request: web.Request, handler):
         # and otherwise asks for it, and every API call it makes needs the token.
         return await handler(request)
     if path in _LOOPBACK_ONLY_PATHS:
-        if request.remote not in _LOOPBACK:
+        if not is_local(request):
             raise web.HTTPNotFound()
         return await handler(request)
     from .profiles import USER_KEY, for_token
@@ -663,6 +673,8 @@ def synthesis_key(cfg: ServerConfig, engine_id: str, spec: EngineSpec, voice, te
     reread = sorted(name for name, pattern in spec.reread.items() if re.search(pattern, text))
     if reread:
         split["reread"] = ",".join(reread)
+    if spec.clone_modes and timbre_only({"clone": getattr(voice, "clone", ""), "ref_text": getattr(voice, "ref_text", "")}, text):
+        split["clone"] = "timbre"  # only those lines are made again (a clip in another language than the line)
     return cache_key(
         engine=engine_id, options=options, voice=voice.fingerprint, language=language,
         # v3: clips made after a voice was edited in place could still have the old voice (engines cached
@@ -977,7 +989,7 @@ async def viewer_page(request: web.Request) -> web.Response:
     """Book viewer. Only loopback requests get the token embedded; other devices supply it."""
     path = Path(__file__).parent / "web" / "viewer.html"
     page = path.read_text(encoding="utf-8")
-    token = request.app[CONFIG_KEY].token if request.remote in _LOOPBACK else None
+    token = request.app[CONFIG_KEY].token if is_local(request) else None
     page = page.replace("__TOKEN__", json.dumps(token))
     # The page's version, so a device's reports show whether it has reloaded since, and it can offer a reload.
     page = page.replace("__VERSION__", json.dumps(viewer_version()))

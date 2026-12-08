@@ -751,8 +751,8 @@ async def file_sync(request: web.Request) -> web.Response:
 
 
 async def file_forget(request: web.Request) -> web.Response:
-    """POST /api/books/{book}/file/forget {"segments": [passage ids]}: make these passages' speech again when next
-    played (forget()). Returns {"forgotten": [the ones that had speech]}."""
+    """POST /api/books/{book}/file/forget {"segments": [passage ids]} or {"all": true}: make these passages' (or
+    every passage's) speech again when next played (forget()). Returns {"forgotten": [the ones that had speech]}."""
     from .dramatize import DRAMA_STORE_KEY
 
     book_id = request.match_info["book"]
@@ -765,6 +765,18 @@ async def file_forget(request: web.Request) -> web.Response:
         body = await request.json()
     except ValueError:
         body = None
+    from .permissions import can_book
+
+    if not can_book(request, book_id):
+        return web.json_response({"error": "That book isn't in your library"}, status=403)
+    if isinstance(body, dict) and body.get("all") is True:
+        # Every passage: the whole book is read again with the voices as they are now.
+        from .dramatize import ScriptStore
+
+        store = request.app[DRAMA_STORE_KEY]
+        ids = [s["id"] for s in segments(store.book(book_id), ScriptStore.public(store.script(book_id)))]
+        gone = await asyncio.to_thread(forget, request.app, book_id, ids)
+        return web.json_response({"forgotten": gone})
     ids = body.get("segments") if isinstance(body, dict) else None
     if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids) or not 0 < len(ids) <= 10000:
         return web.json_response({"error": "segments must be a list of passage ids"}, status=400)

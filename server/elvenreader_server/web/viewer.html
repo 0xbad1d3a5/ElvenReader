@@ -268,6 +268,7 @@
   .combo-item:hover, .combo-item.active { background:color-mix(in srgb, var(--accent) 18%, transparent); }
   .combo-item .muted { font-size:12px; }
   .combo-hint { margin-top:3px; min-height:1em; }
+  .voiceof { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:2px 0 6px; }
   .tagbox { display:flex; flex-wrap:wrap; gap:4px; align-items:center; border:1px solid var(--line); border-radius:6px;
     padding:3px 4px; background:var(--card); cursor:text; }
   .tagbox:focus-within { border-color:var(--accent); }
@@ -790,9 +791,10 @@ async function bookSettingsView(id) {
   const charState = {};  // the character panel's folded profile and the series, across openings
 
   async function render() {
-    const [script, info, names, seriesAll, voices, pron] = await Promise.all([
+    const [script, info, names, seriesAll, voices, pron, bookFile] = await Promise.all([
       get(`/api/books/${id}/script`).catch(() => null), get(`/api/books/${id}/series`),
-      seriesNames(), get("/api/series"), get("/api/voices?all=1"), get(`/api/pronunciations?book=${encodeURIComponent(id)}`)]);
+      seriesNames(), get("/api/series"), get("/api/voices?all=1"), get(`/api/pronunciations?book=${encodeURIComponent(id)}`),
+      get(`/api/books/${id}/file`).catch(() => ({}))]);
     const book = { title: info.title };
     document.title = `${book.title} \u2014 settings`;
     titleEl.textContent = book.title;
@@ -985,7 +987,25 @@ async function bookSettingsView(id) {
           h("button", { class: "small", disabled: BUSY.includes(st.status), onclick: analyse({ reanalyze: true },
             "Analyse the book again from the start (a fresh read of the whole book, then labelling)? Your corrections are kept.") }, "Re-analyse\u2026")),
         note("Re-label: every line is labelled again with what the analysis knows of the cast. Re-analyse: the book is read again " +
-          "first. Either way your corrections, cast and voices are kept."))]));
+          "first. Either way your corrections, cast and voices are kept.")),
+      // The speech made so far (in the book file and the audio cache): dropped, it is all read again with the voices as
+      // they are now, as you listen.
+      card("Recorded speech",
+        h("div", {}, bookFile.exists ? `${bookFile.voiced || 0} of ${bookFile.segments || 0} passages recorded` : "Nothing recorded yet"),
+        h("div", { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap", marginTop: "8px" } },
+          h("button", { class: "small", onclick: async (e) => {
+            if (!confirm("Delete all the speech recorded for this book? Every passage is read again with the voices as they " +
+              "are now, as you listen (or as the book file catches up). Voices, cast and corrections are kept.")) return;
+            const b = e.currentTarget; b.disabled = true;
+            try {
+              const r = (await api("POST", `/api/books/${id}/file/forget`, { all: true })).data;
+              await render();
+              flash($("#bs .speechmsg"), `\u2713 Deleted the speech of ${r.forgotten.length} passage${r.forgotten.length === 1 ? "" : "s"}`);
+            } catch (err) { alert(err.message); b.disabled = false; }
+          } }, "Delete all recorded speech\u2026"),
+          h("span", { class: "small muted speechmsg" })),
+        note("For when the book still sounds like voices you have since changed: lines already made keep the voice they " +
+          "were made with until they are made again. Pages open on other devices may still play what they fetched ahead; reload them."))]));
     if (BUSY.includes(st.status)) setTimeout(() => { if (location.pathname.endsWith("/settings")) render().catch(() => {}); }, 8000);
   }
   render().catch(e => tokenScreen.shown || $("#bs").replaceChildren(h("p", {}, "Error: " + e.message)));
@@ -1761,6 +1781,27 @@ async function voicesView() {
     "are in the cast of the books you added.")); $("#vsearch").remove(); return; }
   let voices = [];
   async function load() { voices = (await get("/api/voices?details=1")).voices; render(); }
+  // A new voice from a description (the voice designer makes it; then the editor offers more takes or an upload).
+  function newVoice() {
+    const name = h("input", { placeholder: "e.g. The Narrator", style: { width: "100%" } });
+    const desc = h("textarea", { rows: 3, style: { width: "100%" } },
+      "A warm, calm adult narrator with a clear, mid-pitched voice, reading at an easy, steady pace.");
+    dialog("New voice", [
+      h("label", {}, "Name", name),
+      h("label", {}, "Describe the voice (gender, age, pitch, pace, manner)", desc),
+      h("p", { class: "small muted" }, "The voice designer makes it from the description: from a few seconds to about a minute (longer the first time, while it loads).")],
+      async () => {
+        const note = h("p", { class: "muted" }, "Designing the voice\u2026");
+        $("#vlist").prepend(note);
+        try {
+          const v = (await api("POST", "/api/voices/design", { name: name.value.trim() || desc.value.trim().slice(0, 40),
+            description: desc.value.trim() })).data;
+          await load();
+          openVoiceEditor(v.id, { onChange: load });
+        } finally { note.remove(); }
+      });
+  }
+  $("header").append(h("button", { class: "primary", onclick: newVoice }, "New voice"));
   function render() {
     const q = ($("#vsearch").value || "").toLowerCase();
     const rows = voices.filter(v => !q || [v.name, v.description, v.instruct, usedByText(v)].join(" ").toLowerCase().includes(q));
@@ -1963,6 +2004,32 @@ async function openVoiceEditor(voiceId, ctx = {}) {
     ];
   }
 
+  // 1b. A recording: whether lines carry on from it (its sound and its accent) or take only its sound. Automatic
+  // takes only the sound when the clip is in another language than the line (a Japanese clip read in English).
+  function cloneSection() {
+    if (!v.recorded) return [];
+    const foreign = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\u0400-\u04ff\u0600-\u06ff]/.test(v.ref_text || "");
+    const sel = h("select", { onchange: async (e) => {
+        sel.disabled = true;
+        try {
+          const id = await target();
+          await changed((await api("PATCH", `/api/voices/${id}`, { clone: e.target.value })).data,
+            "Saved. Lines are made again as they are read.");
+        } catch (err) { alert(err.message); } finally { sel.disabled = false; }
+      } },
+      h("option", { value: "" }, `Automatic (now: ${foreign ? "only its sound, the recording is in another language" : "its sound and accent"})`),
+      h("option", { value: "full" }, "Its sound and accent (carries on from the recording)"),
+      h("option", { value: "timbre" }, "Only its sound (not its accent or way of speaking)"));
+    sel.value = v.clone || "";
+    return [
+      h("h4", { class: "vsec" }, "How the recording is used"),
+      h("p", { class: "small muted", style: { margin: "0 0 4px" } },
+        "Carrying on from the recording copies its accent and manner too; taking only its sound keeps the voice " +
+        "but reads naturally in the line\u2019s language. Lines with a delivery always take only the sound."),
+      sel,
+    ];
+  }
+
   // 2. Hear the current voice say anything, with a delivery.
   function testSection() {
     return [
@@ -1997,7 +2064,8 @@ async function openVoiceEditor(voiceId, ctx = {}) {
         ui.clipText,
         h("div", { class: "line" },
           h("button", { onclick: (e) => busy(e.target, "Transcribing\u2026", async () => {
-            ui.clipText.value = (await send("POST", "/api/transcribe", clipForm({ language: v.language }))).text;
+            // Whisper detects the clip's language: the voice's own (the one it reads in) would have it translate.
+            ui.clipText.value = (await send("POST", "/api/transcribe", clipForm({}))).text;
           }) }, "Fill in what is said"),
           h("button", { class: "primary", onclick: (e) => busy(e.target, "Saving\u2026", async () => {
             const id = await target();
@@ -2007,6 +2075,40 @@ async function openVoiceEditor(voiceId, ctx = {}) {
           }) }, "Use this recording")));
     }
     return s;
+  }
+
+  // 3b. Another character's voice: the same person under two names (a player and their game character, a disguise),
+  // kept as two characters for the story but heard with one voice.
+  let cast = null;  // the book's other characters with a voice of their own, loaded once
+  async function loadCast() {
+    if (!ctx.book || !ctx.character) return;
+    try {
+      const s = await get(`/api/books/${ctx.book}/script`);
+      const rank = { main: 0, supporting: 1, extra: 2 };
+      cast = s.characters.filter(c => c.id !== ctx.character && c.voice && !c.voice.startsWith("pool-"))
+        .sort((a, b) => (rank[a.role] ?? 3) - (rank[b.role] ?? 3) || (b.lines || 0) - (a.lines || 0));
+    } catch (e) { cast = []; }
+    render();
+  }
+  function shareSection() {
+    if (!cast || !cast.length) return [];
+    ui.shareWith = ui.shareWith || h("select", { onchange: () => render() }, ...cast.map(c => h("option", { value: c.id },
+      `${c.name}${c.role ? ` (${c.role})` : ""}`)));
+    const picked = () => cast.find(c => c.id === ui.shareWith.value);
+    return [
+      h("h4", { class: "vsec" }, "Use another character's voice"),
+      h("p", { class: "small muted", style: { margin: "0 0 4px" } },
+        `For the same person under another name (a player and their game character, a disguise): ${ctx.characterName || "this character"} ` +
+        "keeps their own lines and tier but is heard with that voice. Editing the voice later asks whether to change it for both."),
+      h("div", { class: "line" }, ui.shareWith,
+        h("button", { class: "iconbtn", title: "Hear that voice", onclick: () => playPath(`/api/voices/${picked().voice}/audio`) }, "\u25B6"),
+        h("button", { disabled: picked() && picked().voice === v.id || undefined, onclick: (e) => busy(e.currentTarget, "Saving\u2026", async () => {
+          const c = picked();
+          await api("PATCH", `/api/books/${ctx.book}/characters/${encodeURIComponent(ctx.character)}`, { voice: c.voice });
+          untouch(...Object.keys(ui));
+          await changed(await get(`/api/voices/${c.voice}`), `Now uses ${c.name}'s voice.`);
+        }) }, "Use this voice")),
+    ];
   }
 
   // 4. The voices the character had before: hear one, and go back to it.
@@ -2040,6 +2142,8 @@ async function openVoiceEditor(voiceId, ctx = {}) {
         h("button", { onclick: () => d.close() }, "Close")),
       nameRow(),
       ...voiceSection(),
+      ...cloneSection(),
+      ...shareSection(),
       ...testSection(),
       ...uploadSection(),
       ...pastSection(),
@@ -2048,6 +2152,7 @@ async function openVoiceEditor(voiceId, ctx = {}) {
 
   render();
   loadPast();
+  loadCast();
   if (!inline && !d.open) d.showModal();
 }
 
@@ -3040,7 +3145,7 @@ async function bookView(id) {
 
   /* A text box that is also a drop-down: clicking it lists every option, typing filters them, and a name that
      isn't one of them is someone new. value(): the chosen option's id, the typed name, or null (the narrator). */
-  function speakerCombo(options, selected) {
+  function speakerCombo(options, selected, onChange) {
     const norm = (s) => s.trim().toLowerCase();
     const input = h("input", { autocomplete: "off", spellcheck: "false", placeholder: "Pick a character, or type a new name" });
     const list = h("div", { class: "combo-list", style: { display: "none" } });
@@ -3053,6 +3158,7 @@ async function bookView(id) {
     const update = () => {
       const v = input.value.trim();
       hint.textContent = !v ? "Empty: the narrator reads it" : match() ? "" : `New character: \u201c${v}\u201d`;
+      if (onChange) onChange();
     };
     const close = () => { list.style.display = "none"; active = -1; };
     const choose = (o) => { input.value = o.id ? o.name : "Narrator"; close(); update(); };
@@ -3140,8 +3246,42 @@ async function bookView(id) {
   function editLine(qid, text) {
     const line = st.script.lines[qid] || {}, chars = charById();
     const nameOf = (w) => w == null ? "Narrator" : (chars[w] || {}).name || w;
-    const speaker = speakerCombo([{ id: "", name: "Narrator", note: "nobody speaks" },
-      ...st.script.characters.map(c => ({ id: c.id, name: c.name, note: c.lines ? `${c.lines} lines` : "" }))], line.speaker);
+    const ro = st.script.can_edit === false;
+    // The voice that reads the line, for the speaker picked above: play it, or open the voice editor.
+    const voiceRow = h("div", { class: "voiceof small" });
+    let speaker = null;
+    const renderVoiceRow = () => {
+      if (!speaker) return;
+      const sp = speaker.value();
+      // A quotation given to the narrator is read in the narration's voice: the narrating character's in a
+      // first-person section (as the reader plays it), otherwise the book's narrator voice.
+      const at = /^c(\d+)p(\d+)/.exec(qid), narrating = !sp && at ? chars[narratorAt(+at[1], +at[2])] : null;
+      const c = sp ? chars[sp] : narrating && narrating.voice ? narrating : null;
+      if (sp && !c) { voiceRow.replaceChildren(h("span", { class: "muted" }, "A new character: they get a voice once saved.")); return; }
+      const vid = c ? c.voice : (st.narrator || st.defaultVoice);
+      if (!vid) {
+        voiceRow.replaceChildren(h("span", { class: "muted" }, "No voice yet"), c && !ro ? h("button", { type: "button",
+          onclick: () => openCharacter(c.id) }, "Character\u2026") : null);
+        return;
+      }
+      // A character's voice is theirs to edit (in a book you may change); the narrator's is one of the site's voices.
+      const editable = c ? !ro : !!ME.owner;
+      voiceRow.replaceChildren(...nonNull([
+        h("span", { class: "muted" }, !c ? "Narrator voice: " : sp ? "Voice: " : `Narration voice (${c.name}): `), h("b", {}, voiceName(vid)),
+        h("button", { type: "button", class: "iconbtn", title: "Play voice sample: " + voiceName(vid), onclick: () => playSample(vid) }, "\u25B6"),
+        editable ? h("button", { type: "button", title: "Open the voice editor (changes apply to this voice everywhere it is used)",
+          onclick: () => openVoiceEditor(vid, { ...(c ? { book: st.id, character: c.id, characterName: c.name } : {}),
+            onChange: async () => {
+              flushAudio(); st.voices = (await get("/api/voices?all=1")).voices; await reloadScript();
+              Object.assign(chars, charById()); renderVoiceRow();
+            } }).catch(e => alert(e.message)) }, "Edit voice\u2026") : null,
+        c && !ro ? h("button", { type: "button", title: "The character's details: tier, profile, other voices",
+          onclick: () => openCharacter(c.id) }, "Character\u2026") : null]));
+    };
+    speaker = speakerCombo([{ id: "", name: "Narrator", note: "nobody speaks" },
+      ...st.script.characters.map(c => ({ id: c.id, name: c.name, note: c.lines ? `${c.lines} lines` : "" }))], line.speaker,
+      renderVoiceRow);
+    renderVoiceRow();
     const del = tagInput(line.delivery || "", "e.g. angry, shout", st.script.delivery_tags);
     // What the analysis said and how sure it was; its other likely speakers are one tap away.
     const said = line.corrected ? line.analysis : line;
@@ -3188,7 +3328,7 @@ async function bookView(id) {
     // Not dialogue: a quoted word or term the narration says ("how to say “paper” in this place's language"), read in
     // the flow of its sentence instead of as a line of its own.
     const asNarration = h("input", { type: "checkbox", checked: !!line.mention });
-    const speechFields = h("div", {}, h("label", {}, "Speaker"), speaker.el, h("label", {}, "Delivery"), del.el, ...dodds,
+    const speechFields = h("div", {}, h("label", {}, "Speaker"), speaker.el, voiceRow, h("label", {}, "Delivery"), del.el, ...dodds,
       ...tunes.flatMap(x => x.el));
     const showFields = () => {
       speechFields.style.opacity = asNarration.checked ? ".4" : "";
@@ -3200,7 +3340,6 @@ async function bookView(id) {
     const narrationBox = h("label", { class: "check", title: "A quoted word or term inside the narration, not someone speaking: " +
       "read with the rest of its sentence by the narrator, without a pause or a voice of its own" },
       asNarration, " Not dialogue: read as part of the narration");
-    const ro = st.script.can_edit === false;
     if (ro) { speechFields.inert = narrationBox.inert = true; asNarration.disabled = true; }
     dialog("Who says this?", [h("p", {}, text), ...odds, narrationBox, speechFields, report.note], ro ? null : async () => {
       // Only what changed: saving the dialog as it was isn't a correction.

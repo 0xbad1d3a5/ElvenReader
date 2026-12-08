@@ -218,6 +218,22 @@ async def test_a_passages_speech_can_be_forgotten_and_is_made_again(client, tmp_
     assert resp.headers["X-Cache"] == "miss"
 
 
+async def test_all_of_a_books_speech_can_be_deleted(client, tmp_path):
+    app = client.server.app
+    segs = bookfile.segments(BOOK, public())
+    for seg in segs[:2]:
+        await speak(client, seg)
+    bookfile.sync(app, BOOK_ID)
+    await speak(client, segs[2])  # only in the cache so far
+    resp = await client.post(f"/api/books/{BOOK_ID}/file/forget", json={"all": True}, headers=AUTH)
+    assert sorted((await resp.json())["forgotten"]) == sorted(s["id"] for s in segs[:3])
+    with zipfile.ZipFile(tmp_path / "books" / BOOK_ID / "book.elvenbook") as z:
+        assert json.loads(z.read("audio/index.json")) == {}
+    for seg in segs[:3]:
+        resp, _ = await speak(client, seg)
+        assert resp.headers["X-Cache"] == "miss"
+
+
 async def test_changed_lines_drop_their_clips_and_compaction_reclaims_the_space(client, tmp_path, monkeypatch):
     app = client.server.app
     segs = bookfile.segments(BOOK, public())

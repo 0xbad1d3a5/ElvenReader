@@ -1,4 +1,6 @@
 """Engine adapters' request handling, with stand-in models (no GPU, no model packages)."""
+import pytest
+
 from elvenreader_server.config import ServerConfig
 from elvenreader_server.dramatize import speech_model_extra_layers
 from elvenreader_server.engines.voxcpm_engine import Engine as VoxCPM
@@ -59,6 +61,33 @@ def test_voxcpm_never_speaks_an_instruction_while_continuing():
     assert text == "Stop!" and kw["prompt_wav_path"] == "ref.wav"  # the model would read "(shouting...)" aloud
     text, _ = run(vox(mode="reference"), "It was late.")
     assert text == "It was late."
+
+
+def test_voxcpm_takes_only_the_sound_of_a_clip_in_another_language():
+    """Carrying on from a Japanese clip read English lines with a heavy Japanese accent."""
+    japanese = {**VOICE, "ref_text": "ところでお兄様、早速デートですか？"}
+    _, kw = run(vox(mode="auto"), "It was late.", voice=japanese)
+    assert "prompt_wav_path" not in kw and kw["reference_wav_path"] == "ref.wav"
+    _, kw = run(vox(mode="auto"), "It was late.", voice={**japanese, "clone": "full"})  # the reader wants the accent
+    assert kw["prompt_wav_path"] == "ref.wav"
+    _, kw = run(vox(mode="auto"), "It was late.", voice={**VOICE, "clone": "timbre"})
+    assert "prompt_wav_path" not in kw
+    _, kw = run(vox(mode="auto"), "It was late.")  # an English clip: carried on from, as before
+    assert kw["prompt_wav_path"] == "ref.wav"
+
+
+def test_only_lines_taking_a_clips_sound_alone_get_a_new_cache_key():
+    from elvenreader_server.app import synthesis_key
+    from elvenreader_server.engines.registry import ENGINES
+    from elvenreader_server.voices import Voice
+
+    cfg = ServerConfig(token="t")
+    key = lambda v: synthesis_key(cfg, "voxcpm", ENGINES["voxcpm"], v, "It was late.", "English", None, 7)
+    english = Voice(id="a", name="A", ref_text="Hello there.", audio_sha="x")
+    japanese = Voice(id="b", name="B", ref_text="ところでお兄様、早速デートですか？", audio_sha="y")
+    assert english.fingerprint == Voice(id="a", name="A", ref_text="Hello there.", audio_sha="x", clone="").fingerprint
+    assert key(japanese) != key(Voice(**{**japanese.to_json(), "clone": "full"}))
+    assert key(english) != key(Voice(**{**english.to_json(), "clone": "timbre"}))
 
 
 def test_voxcpm_reads_brackets_as_words():
@@ -408,3 +437,77 @@ def test_breeze_reads_deliveries_as_instructions_and_asides_as_dashes():
     assert instruction_for(None) == "" and instruction_for("") == ""
     assert spoken('He said (quietly) \u201cno\u201d.') == "He said \u2014 quietly \u2014 no."
 
+
+def _speech_wav(path, scale: float, hum: float) -> None:
+    """Three words and the pauses between them, at `scale`; `hum` in the pauses (16-bit WAV)."""
+    import wave
+
+    import numpy as np
+
+    rate = 16000
+    t = np.arange(int(rate * 0.5)) / rate
+    word = 0.25 * np.sin(2 * np.pi * 180 * t) * np.linspace(0.3, 1, t.size)  # soft and loud parts, like speech
+    pause = hum * np.sin(2 * np.pi * 170 * np.arange(int(rate * 0.6)) / rate)
+    x = np.concatenate([word, pause, word, pause, word]) * scale  # the pauses' hum scaled with the words
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate)
+        w.writeframes((x * 32767).astype("<i2").tobytes())
+
+
+@pytest.fixture
+def soundfile_stub(monkeypatch):
+    """The engine's environment has soundfile; the server's tests read WAVs with the standard library instead."""
+    import sys
+    import types
+    import wave
+
+    import numpy as np
+
+    def read(path, dtype="float32"):
+        with wave.open(str(path)) as w:
+            pcm = np.frombuffer(w.readframes(w.getnframes()), "<i2")
+            return (pcm / 32768).astype(dtype), w.getframerate()
+
+    monkeypatch.setitem(sys.modules, "soundfile", types.SimpleNamespace(read=read))
+
+
+def test_a_quiet_clip_is_not_taken_for_a_noisy_one(tmp_path, soundfile_stub):
+    from elvenreader_server.engines.voxcpm_engine import REF_MIN_GAP_DB, _gap_db
+
+    _speech_wav(tmp_path / "loud.wav", 1.0, 0.0005)
+    _speech_wav(tmp_path / "quiet.wav", 0.15, 0.0005)  # the same clip, recorded softly
+    _speech_wav(tmp_path / "hum.wav", 0.15, 0.011)
+    assert _gap_db(tmp_path / "loud.wav") > REF_MIN_GAP_DB
+    assert _gap_db(tmp_path / "quiet.wav") > REF_MIN_GAP_DB  # its soft words used to count as noise
+    assert _gap_db(tmp_path / "hum.wav") < REF_MIN_GAP_DB
+
+
+def test_voxcpm_clones_a_clean_clip_as_it_is_even_with_an_old_cleaned_copy(tmp_path, soundfile_stub):
+    e = vox()
+    e.denoise = True
+    e.model.denoiser, e._refs = object(), {}  # never called for a clean clip
+    _speech_wav(tmp_path / "ref.wav", 0.15, 0.0005)
+    (tmp_path / ".clean").mkdir()
+    (tmp_path / ".clean" / "ref.wav").write_bytes(b"cleaned under the old measure")
+    assert e._reference(str(tmp_path / "ref.wav")) == str(tmp_path / "ref.wav")
+
+
+def test_voxcpm_cleans_a_faintly_noisy_recording_less_readily_than_a_design(tmp_path, soundfile_stub):
+    """The cleaned copy (16 kHz) cost Miyuki's recording its likeness: a recording is cleaned only when clearly noisy."""
+    cleaned = []
+
+    class Denoiser:
+        def enhance(self, src, output_path):
+            cleaned.append(src)
+            import shutil
+            shutil.copyfile(src, output_path)
+
+    e = vox()
+    e.denoise, e.model.denoiser, e._refs = True, Denoiser(), {}
+    _speech_wav(tmp_path / "design.wav", 0.15, 0.012)  # about 23 dB: between the two thresholds
+    _speech_wav(tmp_path / "recording.wav", 0.15, 0.012)
+    assert e._reference(str(tmp_path / "design.wav")) == str(tmp_path / ".clean" / "design.wav")
+    assert e._reference(str(tmp_path / "recording.wav"), recorded=True) == str(tmp_path / "recording.wav")
+    assert cleaned == [str(tmp_path / "design.wav")]
+    _speech_wav(tmp_path / "noisy.wav", 0.15, 0.03)  # clearly noisy: cleaned even as a recording
+    assert e._reference(str(tmp_path / "noisy.wav"), recorded=True) == str(tmp_path / ".clean" / "noisy.wav")

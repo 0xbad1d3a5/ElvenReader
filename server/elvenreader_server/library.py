@@ -18,7 +18,6 @@ from aiohttp import web
 from . import epub
 
 logger = logging.getLogger("elvenreader.drama")
-_LOOPBACK = {"127.0.0.1", "::1"}
 
 
 async def import_book(app: web.Application, path: Path, *, analyze: bool = True, cast: bool = True,
@@ -138,7 +137,9 @@ async def import_route(request: web.Request) -> web.Response:
                 options = await request.json()
             except ValueError:
                 return web.json_response({"error": "Send an EPUB file or {\"path\": ...}"}, status=400)
-            if request.remote not in _LOOPBACK:
+            from .app import is_local
+
+            if not is_local(request):
                 return web.json_response({"error": "Paths can only be added from this PC; upload the file instead"},
                                          status=403)
             path = Path(str(options.get("path") or "").strip().strip('"'))

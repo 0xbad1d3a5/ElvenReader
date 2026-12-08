@@ -1,4 +1,4 @@
-﻿import asyncio
+import asyncio
 import contextlib
 import dataclasses
 import json
@@ -60,6 +60,19 @@ async def test_api_requires_token(client, headers):
 async def test_index_on_loopback_and_no_phone_pairing(client):
     assert (await client.get("/")).status == 200
     assert (await client.get("/pair")).status in (401, 404)  # the phone app's pairing page is gone
+
+
+async def test_a_request_through_a_reverse_proxy_is_not_treated_as_this_pc(client):
+    """A proxy on the same PC (HTTPS for the internet) passes every visitor on from 127.0.0.1: they must not get the
+    admin token in the page or the links page."""
+    page = await (await client.get("/books")).text()
+    assert f'"{TOKEN}"' in page  # at this PC: the token is in the page
+    for header in ("X-Forwarded-For", "Forwarded", "X-Real-IP", "CF-Connecting-IP"):
+        proxied = {header: "203.0.113.7"}
+        assert f'"{TOKEN}"' not in await (await client.get("/books", headers=proxied)).text()
+        assert (await client.get("/", headers=proxied)).status == 404
+    r = await client.post("/api/library/import", json={"path": "C:/x.epub"}, headers={**AUTH, "X-Forwarded-For": "203.0.113.7"})
+    assert r.status == 403 and "this PC" in (await r.json())["error"]
 
 
 def test_viewer_links_carry_the_token_in_the_fragment():
@@ -579,7 +592,8 @@ async def test_replace_reference_trims_converts_and_transcribes(client):
     back = await (await client.post(f"/api/voices/nar/history/{v['history'][0]['stamp']}/restore", headers=AUTH)).json()
     assert back["description"] == "A calm storyteller."
     r = await _put_audio(client, "nar", clip, start="0.5", end="3", language="English")
-    assert heard == [(2.5, "English")] * 2
+    # the clip's language is detected: the voice's (the language it reads in) made Whisper translate the clip
+    assert heard == [(2.5, "")] * 2
     audio = await (await client.get("/api/voices/nar/audio", headers=AUTH)).read()
     assert _wav_seconds(audio) == 2.5
     # a typed transcript wins over Whisper

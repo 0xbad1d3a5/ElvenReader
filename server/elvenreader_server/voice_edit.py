@@ -269,7 +269,9 @@ async def voice_put_audio(request: web.Request) -> web.Response:
         wav = await asyncio.to_thread(to_wav, audio, _seconds(fields, "start"), _seconds(fields, "end"))
         ref_text = fields.get("ref_text", "")
         if not ref_text:
-            ref_text = await request.app[TRANSCRIBE_KEY](wav, fields.get("language") or voice.language)
+            # The clip's own language, detected: the voice's (the language it reads in) made Whisper translate a
+            # Japanese clip into English words it doesn't say.
+            ref_text = await request.app[TRANSCRIBE_KEY](wav, "")
     except AudioError as exc:
         return _json_error(400, str(exc))
     except TranscribeError as exc:

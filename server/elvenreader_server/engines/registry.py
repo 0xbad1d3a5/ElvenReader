@@ -47,6 +47,9 @@ class EngineSpec:
     # The adapter maps approved delivery tags (delivery.py) to its own words; bumped when that mapping changes,
     # which gives lines with a delivery a new cache key (lines without one keep theirs).
     styles_version: int = 0
+    # The adapter can carry on from a voice's clip or take only its sound (engines.base.timbre_only, VoxCPM2):
+    # lines taking only the sound get their own cache key.
+    clone_modes: bool = False
     # VRAM a worker still holds with its model parked in system RAM (BaseEngine.park: its CUDA context and CUDA
     # graphs); the LLM leaves this much room. VoxCPM2: 1.75 GB measured (scripts/voxcpm_park_probe.py).
     parked_vram_gb: float = 0.0
@@ -161,6 +164,7 @@ ENGINES: dict[str, EngineSpec] = {
             close_clauses=True,
             spell_stutters=True,
             styles_version=RENDER_VERSION,
+            clone_modes=True,
             parked_vram_gb=2.0,
             # "No." the word was read "number" by VoxCPM2's normaliser (voxcpm_engine._for_normalizer).
             reread={"no-word": r"\bN[Oo]\.(?!\s*\d)"},

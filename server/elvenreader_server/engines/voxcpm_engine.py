@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 
-from .base import BaseEngine
+from .base import BaseEngine, timbre_only
 from .voxcpm_styles import render as render_delivery
 
 # A parenthesis opening the text would be read as a style instruction.
@@ -44,6 +44,13 @@ STOP_AFTER_S = 1.2  # silence after the speech that ends a generation (natural p
 KEEP_TAIL_S = 0.3  # of the silence at the end
 CHARS_PER_S = 14.0  # about how fast English is read aloud; for "has the text been spoken yet"
 REF_MIN_GAP_DB = 25.0  # references whose pauses sit less far under the speech are cleaned before cloning
+# ...but a recording you uploaded only under this: the cleaned copy (16 kHz) costs a real voice its likeness. Miyuki's
+# (24.7 dB, a faint background): cloned from it her lines matched her recording at 0.45 (CAM++ speaker similarity,
+# 9 lines and seeds), from the recording itself at 0.56, better in 8 of 9.
+RECORDING_MIN_GAP_DB = 20.0
+# Loudest 5% of 40 ms frames of an ordinary-level clip (the median across this PC's 284 voices was 0.15): a quieter
+# clip is measured as if it were this loud (_gap_db).
+LEVEL_P95 = 0.15
 # A generation longer than this has run away (a 13.6 s whistle for "Wh…whaaaaaaat?!"): it is cut there.
 MAX_LENGTH_FACTOR, MAX_LENGTH_PAD_S, MIN_CAP_S = 3.0, 2.0, 4.0
 WHOLE_UP_TO_S = 4.0  # lines expected to take up to this are made whole first, so a runaway can be made again
@@ -98,7 +105,10 @@ def ran_on(text: str, heard: str) -> int:
 
 
 def _gap_db(path) -> float | None:
-    """noise_gap_db of a WAV file (the worker has no server package, so it is measured here the same way)."""
+    """noise_gap_db of a WAV file (the worker has no server package, so it is measured here the same way). A quiet
+    clip is first brought up to an ordinary speech level (LEVEL_P95): measured as it was, its softer words fell under
+    the fixed "speech" threshold and counted as noise (Miyuki's recording, peak 0.14: 16 dB as it was, 30 dB levelled),
+    and it was "cleaned" into a 16 kHz copy that no longer sounded like her."""
     import numpy as np
     import soundfile as sf
 
@@ -111,6 +121,9 @@ def _gap_db(path) -> float | None:
         return None
     frames = x[: n * win].reshape(n, win)
     rms = np.sqrt((frames ** 2).mean(axis=1))
+    level = float(np.percentile(rms, 95))
+    if 0 < level < LEVEL_P95:
+        frames, rms = frames * (LEVEL_P95 / level), rms * (LEVEL_P95 / level)
     loud = rms > 0.02
     if not loud.any():
         return None
@@ -223,11 +236,12 @@ class Engine(BaseEngine):
         text = self.asr.generate(input=a, language="auto", use_itn=False, disable_pbar=True)[0]["text"]
         return re.sub(r"<\|[^|]*\|>", "", text)
 
-    def _reference(self, ref: str) -> str:
+    def _reference(self, ref: str, recorded: bool = False) -> str:
         """The reference clip to clone from. VoxCPM2 copies everything in it, background included: a voice whose
         pauses hum or hiss (less than REF_MIN_GAP_DB under the speech; one it designed itself measured 16 dB) gave
-        that buzz to every line. Such a reference is cleaned once with ZipEnhancer and kept next to it in .clean/
-        (one of Ronie's: lines went from 16 to 51 dB). Clean ones are left exactly as they are."""
+        that buzz to every line. Such a reference is cleaned once with ZipEnhancer and kept next to it in .clean/.
+        Clean ones are left exactly as they are: the cleaned copy is 16 kHz and changes the voice (Miyuki's lines
+        matched her recording at 0.46-0.57 cloned from it, CAM++ speaker similarity)."""
         if not getattr(self, "denoise", False) or getattr(self.model, "denoiser", None) is None:
             return ref
         if ref not in self._refs:
@@ -235,16 +249,17 @@ class Engine(BaseEngine):
 
             src = Path(ref)
             clean = src.parent / ".clean" / f"{src.stem}.wav"
-            if clean.exists():
+            gap = _gap_db(src)
+            if gap is None or gap >= (RECORDING_MIN_GAP_DB if recorded else REF_MIN_GAP_DB):
+                self._refs[ref] = ref  # clean already (a copy cleaned under an older measure is not used)
+            elif clean.exists():
                 self._refs[ref] = str(clean)
-            elif (gap := _gap_db(src)) is not None and gap < REF_MIN_GAP_DB:
+            else:
                 clean.parent.mkdir(parents=True, exist_ok=True)
                 tmp = clean.with_suffix(".tmp.wav")
                 self.model.denoiser.enhance(str(src), output_path=str(tmp))
                 tmp.replace(clean)
                 self._refs[ref] = str(clean)
-            else:
-                self._refs[ref] = ref
         return self._refs[ref]
 
     def _kwargs(self, seed, guidance=None) -> dict:
@@ -432,8 +447,11 @@ class Engine(BaseEngine):
             yield from self._generate(f"({style}){text}" if style else text, words, cancelled,
                                       whole=bool(req.get("whole")), **kw)
             return
-        ref = self._reference(ref)
-        continuation = ref_text and (mode == "continuation" or (mode == "auto" and not delivery))
+        ref = self._reference(ref, bool(voice.get("recorded")))
+        # A clip in another language (or a voice set to "sound only") gives the timbre only: carrying on from it
+        # would copy its accent too.
+        continuation = (ref_text and not timbre_only(voice, words)
+                        and (mode == "continuation" or (mode == "auto" and not delivery)))
         if continuation:
             # A style instruction here is spoken aloud ("Shouting, furious, I told you..."): no delivery.
             kw.update(prompt_wav_path=ref, prompt_text=ref_text, reference_wav_path=ref)

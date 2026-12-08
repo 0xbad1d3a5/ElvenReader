@@ -229,6 +229,15 @@ Notes:
   cleans such references once with VoxCPM2's speech enhancer (ZipEnhancer, kept in
   `data\voices\.by-sha\.clean`): that voice's lines went from 16 to 51 dB, and from -28.5 to
   -17.6 dBFS since the enhancer also evens out the loudness; clean references are used as they are.
+  A quiet clip is measured as if it were spoken at an ordinary level (its loudest 5% of 40 ms frames
+  at 0.15 RMS): measured as it was, its softer words fell under the fixed speech threshold and counted
+  as noise. Miyuki's recording (peak 0.14) measured 16 dB that way and 30 dB levelled, and was
+  "cleaned" into a 16 kHz copy that doesn't sound like her; 16 of this PC's 284 voices were cleaned
+  for that reason only. A cleaned copy made under the old measure is no longer used for a clip that
+  now measures clean. A recording you uploaded is cleaned only under 20 dB: the cleaned copy is 16 kHz
+  and costs a real voice its likeness. Miyuki's recording (24.7 dB, a faint background) cloned at 0.45
+  speaker similarity (CAM++) from the cleaned copy and 0.56 from the recording itself, better in 8 of 9
+  lines and seeds. Designed and imported voices keep the 25 dB rule (designs' hum is the model's).
   New designs are measured too: VoxCPM2's ranged from 6 to 67 dB with the seed alone, so a design
   under 25 dB is made again with another seed (up to 4 tries, the cleanest kept; 4-7 s each; 12
   for the generic voices, which hundreds of characters share). Designs run at VoxCPM2's own
@@ -280,8 +289,13 @@ Notes:
 
 Requirements: Windows 10/11, an NVIDIA GPU with at least 16 GB (tested on an RTX 5080; an RTX 4090
 works the same: the CUDA 12.8 builds cover both) and a driver new enough for CUDA 12.8 (570 or
-later), [Git](https://git-scm.com/), and about 60 GB free disk. [`uv`](https://docs.astral.sh/uv/)
+later), [Git](https://git-scm.com/), [ffmpeg](https://ffmpeg.org/) on the PATH (`winget install
+Gyan.FFmpeg`; the server uses it to compress speech for the browser and to read the speech kept in
+book files: without it every line is sent uncompressed and stored speech is made again), and about
+60 GB free disk. [`uv`](https://docs.astral.sh/uv/)
 is installed automatically with winget if missing, and it fetches the Python versions needed.
+The first start loads VoxCPM2's helper models (SenseVoice, ZipEnhancer) from ModelScope and compiles
+its kernels: about 5 minutes on a fresh install (later starts about 1 minute).
 
 The standard setup is three models:
 
@@ -292,6 +306,7 @@ The standard setup is three models:
 | **Qwen3.5-35B-A3B** (llama.cpp) | analysing books: who says what, how, the cast | 22 GB |
 
 ```powershell
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned   # once: Windows blocks PowerShell scripts by default
 git clone <your repository URL> ElvenReader
 cd ElvenReader\server
 .\setup-engines.ps1      # VoxCPM2 + Qwen3-TTS environments (exact versions from engine-locks\)
@@ -300,9 +315,10 @@ cd ElvenReader\server
 .\run-server.ps1         # creates server\.venv and data\config.json (new token); prints the addresses
 ```
 
-Then open `http://127.0.0.1:3950/books`, go to **Settings** and choose VoxCPM2 as the voice designer
-too if you prefer quick designs (see *Voice models*), and create a narrator voice on the **Voices**
-page: a new install has no voices, and nothing is read aloud until there is one. Optional:
+Then open `http://127.0.0.1:3950/books`, go to **Voices → New voice** and describe a narrator: a new
+install has no voices, and nothing is read aloud until there is one (the first voice is the default
+narrator; *Settings* changes it). On **Settings** you can also make VoxCPM2 the voice designer for
+quicker designs (see *Voice models*). Optional:
 `.\allow-firewall.ps1` (other devices on your network) and `.\install-service.ps1` (start at logon),
 both below.
 
@@ -351,7 +367,7 @@ Voices live in `server\data\voices` as a WAV plus a JSON file (name, transcript,
 seed). Every voice has reference audio and its transcript, so every engine can clone it and the
 speaker never changes between sentences. Add voices by importing from VoiceStudio
 (`--import-voicestudio`, read-only), by `POST /api/voices` (WAV + transcript), or by designing
-one from a description (`POST /api/voices/design`).
+one from a description (**Voices → New voice**, or `POST /api/voices/design`).
 
 ### Windows firewall (once, elevated)
 
@@ -589,6 +605,12 @@ with `scripts\add_scene_breaks.py --narration`.
   * **The series' cast**: everyone the series remembers from all its volumes in your library, in the
     same tiers and columns, with *Books* (how many of the series' books they're in) instead of *Lines*. *Edit…* on a character who isn't in this book opens
     them in their latest volume, which the panel names.
+  * **Recorded speech**: how many of the book's passages have speech made (*1,204 of 2,898 passages
+    recorded*), and *Delete all recorded speech…*, which drops all of it from the book file and the
+    audio cache, so the whole book is read again with the voices as they are now (voices, cast and
+    corrections are kept). Lines already made keep the voice they were made with until then: for a
+    book that still sounds like voices you have since changed. Pages open on other devices may still
+    play what they fetched ahead until reloaded.
 
     In both, a *(generic)* voice comes from the voice pool, which characters without a voice of their own use.
     The pool has 18 voices: Female and Male *Elderly*, *Adult*, *Adult - Strong*, *Adult - Soft*,
@@ -669,7 +691,11 @@ with `scripts\add_scene_breaks.py --narration`.
   a monospace font (Cascadia Mono, DejaVu Sans Mono…) so every one has the same width. Below 60%
   the tag is dashed amber, and so is its speaker meter. Click a tag to change the
   speaker or delivery: the dialog shows what the analysis said and its other likely speakers with
-  their odds (*Also possible: Fanatio 30%*), one tap away. The delivery is a row of tags (each
+  their odds (*Also possible: Fanatio 30%*), one tap away. Under the speaker is the voice that reads
+  the line, following the speaker you pick: ▶ plays it, *Edit voice…* opens the voice editor on top of
+  the dialog, and *Character…* the character's panel. A line given to the narrator shows the narration
+  voice there: the narrating character's in a first-person section (*Narration voice (Kirito)*),
+  otherwise the book's narrator voice (editable by the admin). The delivery is a row of tags (each
   with × to remove it; what you type becomes a tag at a comma or Enter; Backspace or a click takes
   one back to edit). Typing suggests the approved tags (picking one adds it); a word that isn't one
   is kept but dashed, and the speech model gets it as written. Below the tags the dialog shows how
@@ -1166,7 +1192,7 @@ it for all of them; a generic voice from the voice pool is always copied. Every 
 standard passage ("The old house stood at the end of the lane…"), so options and voices compare by
 voice alone. The editor says when changes also reach the character in the series' other books.
 
-The editor has four sections, in order, with nothing folded away:
+The editor has these sections, in order, with nothing folded away:
 
 * **Voice description**: for a design, the description it was made from, *Generate Voice*,
   *Younger* / *Older*. For a voice made from a recording the box is empty, and says so in it
@@ -1175,9 +1201,25 @@ The editor has four sections, in order, with nothing folded away:
   (the `recorded` flag, set on upload and cleared when a design replaces it), or when its clip
   doesn't say the standard passage every design says (voices from before the flag, imported ones;
   nothing is changed on them). The character panel says so too.
+* **How the recording is used** (voices made from a recording): VoxCPM2 can *carry on* from the clip
+  (its sound, accent and manner: the closest likeness) or take *only its sound* (the reference alone).
+  *Automatic* (the default) carries on, unless the clip is in another language than the line (its
+  transcript in another script: a Japanese clip read in English), where carrying on gave English a heavy
+  Japanese accent; *Its sound and accent* and *Only its sound* fix one way for the voice. Lines with a
+  delivery always take only the sound. Lines read the new way get their own cache key, so they are made
+  again; the others keep theirs. Measured with Tatsuya's Japanese clip (Whisper's language detection on
+  two English lines): carrying on sounded 9–13% Japanese, only its sound 0–1%.
+* **Use another character's voice** (opened for a character): pick one of the book's characters with
+  a voice of their own (main first, then supporting, by lines), ▶ to hear it, *Use this voice*. For the
+  same person under two names kept apart for the story (a player and their game character, a
+  disguise): each keeps their own lines and tier, and both are heard with one voice. Editing it later
+  copies it for the one you edit unless you tick *Also change it for…*; the old voice stays among the
+  character's past voices.
 * **Test the current voice:** any text and a delivery (*shouting*).
 * **Upload a recording to use as the voice:** a WAV, MP3 or other clip. Trim it, and *Fill in what
-  is said* runs Whisper (large-v3-turbo in the IndexTTS venv); correct the text before saving (the
+  is said* runs Whisper (large-v3-turbo, in VoxCPM2's environment by default), which detects the clip's
+  language (given the voice's reading language, it translated a Japanese clip into English words it
+  doesn't say); correct the text before saving (the
   voice clones the clip and needs its words). 5–20 s of one clear speaker works best.
 * **Past voices:** the 3 most recent voices the character had, with ▶ and *Use this*: earlier
   versions of their voice (kept for every change: a new design, a recording, an edit), and other
@@ -1285,7 +1327,7 @@ All `/api/*` routes except `/api/ping` need `Authorization: Bearer <token>`.
 | `GET/POST /api/pronunciations` · `PATCH/DELETE /api/pronunciations/{id}` | Dictionary: `GET ?book=` (that book's, its series' and its users' entries: `book`, `series`, `user`, with `users`) or `?series=` (the series' and your own), or `?all=1` (the Pronunciations page: `entries` with `can_edit`, `users`' names, `books` with title and series, and their `series` with `can_edit`); `POST {term, respelling?, phonemes?, case_sensitive?, scope: "series"\|"book"\|"user", book?, series?}` (`series` scope with a `book` = that book's series, the default; `user` = every book in your library). |
 | `POST /api/tts` | Body `{text, voice?, language?, speed?, delivery?, seed?, guidance?, temperature?, book?, sentence_pause_ms?, extra_pronunciations?, cache?, format?}` (`guidance`: 1–4, `temperature`: 0.7–1.3, for engines that take them; the engine's defaults otherwise). By default chunked **PCM16LE mono** as it is made, rate in `X-Sample-Rate`; `format: "opus"` (Ogg Opus 64 kbit/s, what the website uses) or `"mp3"` (96 kbit/s, for browsers without Opus) returns the whole passage compressed, about 18% / 25% of the PCM size. `X-Cache: hit/miss/file` (`file`: from the book's `.elvenbook`). Errors before audio are JSON; closing the connection cancels synthesis. |
 | `POST /api/library/import` | Add a book: multipart `epub` (or `book`) file (any device; what the website uses), or `{"path": ...}` (from the PC only, for `process_book.py`). The file is an EPUB or a book file (`.elvenbook`). EPUB options `analyze`, `cast` (default true), `reanalyze`, `engine`, `series` (default: from the title); book file option `replace` (409 without it if the book is in the library). |
-| `GET /api/books/{id}/file` · `POST /api/books/{id}/file/sync` · `POST /api/books/{id}/file/forget` | The book file's `size`, `dead` bytes, `generation`, `segments` and `voiced` · bring it up to date now (returns what was written) · `{segments: [passage ids]}`: drop their speech from the book file and the cache (also speech only in the cache so far), so it is made again when played (returns `forgotten`). |
+| `GET /api/books/{id}/file` · `POST /api/books/{id}/file/sync` · `POST /api/books/{id}/file/forget` | The book file's `size`, `dead` bytes, `generation`, `segments` and `voiced` · bring it up to date now (returns what was written) · `{segments: [passage ids]}` or `{all: true}`: drop their speech (every passage's) from the book file and the cache (also speech only in the cache so far), so it is made again when played (returns `forgotten`). |
 | `GET /api/books` · `GET /api/books/{id}` · `GET /api/books/{id}/cover` | Books with analysis/cast status, `can_edit` (whether this user may change it) and this user's `bookmark` (chapter, title, percent) · a book's paragraphs, quotations and pictures · its cover (`?w=120\|240\|400\|800` for a thumbnail). |
 | `GET /api/me` · `GET/POST /api/users` · `PATCH/DELETE /api/users/{id}` | Who the token belongs to `{id, name, owner}` · users with their `token` and `links` (each with a `qr` SVG), admin only; POST `{name}` adds one · PATCH `{name}` renames, `{new_link: true}` gives a new token (not the admin's) · DELETE forgets their bookmarks (not the admin). |
 | `GET/PUT /api/books/{id}/bookmark` | This user's place in the book: `{chapter, paragraph, offset, updated, percent}` (`{}` if none); PUT `{chapter, paragraph, offset?}`. |

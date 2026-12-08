@@ -2,7 +2,37 @@
 from __future__ import annotations
 
 import random
+import unicodedata
 from typing import Callable, Iterable, Iterator
+
+# How a voice's reference clip is cloned, for engines that can carry on from the clip (VoxCPM2's continuation) or
+# take only its sound (the reference alone): Voice.clone.
+CLONE_AUTO, CLONE_FULL, CLONE_TIMBRE = "", "full", "timbre"
+
+
+def _script(text: str) -> str | None:
+    """The writing system most of a text's letters are in ("LATIN", "CJK", "HANGUL", "CYRILLIC"…), None without
+    letters. Kana and kanji count as one ("CJK"), so a Japanese transcript is one script."""
+    counts: dict[str, int] = {}
+    for ch in text:
+        if not ch.isalpha():
+            continue
+        name = unicodedata.name(ch, "")
+        word = name.split(" ")[0]
+        key = "CJK" if word in ("CJK", "HIRAGANA", "KATAKANA", "HALFWIDTH") else word
+        counts[key] = counts.get(key, 0) + 1
+    return max(counts, key=counts.get) if counts else None
+
+
+def timbre_only(voice: dict, text: str) -> bool:
+    """Whether a line takes only the sound of the voice's clip, not its accent and manner: always for a voice set to
+    "timbre", never for one set to "full", and automatically when the clip is in another language (script) than the
+    line. Carrying on from a Japanese clip reads English with a heavy Japanese accent."""
+    clone = voice.get("clone") or CLONE_AUTO
+    if clone in (CLONE_FULL, CLONE_TIMBRE):
+        return clone == CLONE_TIMBRE
+    ref, line = _script(voice.get("ref_text") or ""), _script(text)
+    return bool(ref and line and ref != line)
 
 
 class BaseEngine:
