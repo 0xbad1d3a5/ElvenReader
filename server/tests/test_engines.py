@@ -419,15 +419,16 @@ def test_a_short_line_with_made_up_syllables_is_made_again():
     assert e._fault("Yes!", take) == 0
 
 
-def test_analysis_shares_the_gpu_only_when_it_fits_next_to_the_speech_models(monkeypatch):
+def test_analysis_shares_the_gpu_only_when_it_fits_next_to_the_speech_model(monkeypatch):
     from types import SimpleNamespace
 
     from elvenreader_server import dramatize
 
+    fits = lambda speech: dramatize.shared_fits(SimpleNamespace(default_engine=speech))
     monkeypatch.setattr(dramatize, "_GPU_TOTAL_GB", [15.9])  # RTX 5080
-    fits = lambda speech, narration="": dramatize.shared_fits(SimpleNamespace(default_engine=speech, narration_engine=narration))
-    assert fits("voxcpm", "omnivoice") and fits("breeze") and fits("voxcpm")
-    assert not fits("breeze", "omnivoice")  # 14 GB measured with Windows: the LLM's 3 GB would spill
+    assert fits("breeze") and fits("voxcpm")
+    monkeypatch.setattr(dramatize, "_GPU_TOTAL_GB", [12.0])
+    assert fits("voxcpm") and not fits("breeze")  # 9.6 GB + the LLM's 3 + Windows' 1: it would spill
 
 
 def test_breeze_reads_deliveries_as_instructions_and_asides_as_dashes():

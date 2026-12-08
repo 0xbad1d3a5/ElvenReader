@@ -297,26 +297,6 @@ async def test_two_readers_get_their_next_passages_before_each_others_read_ahead
     assert done == ["a0", "b0", "a1", "a2", "a3"]  # Ben's first passage doesn't wait behind Ana's read-ahead
 
 
-async def test_narration_can_be_read_by_a_second_model_next_to_the_speech_model(client):
-    r = await client.put("/api/settings", json={"narration_engine": "fake_slow"}, headers=AUTH)
-    assert r.status == 200 and (await r.json())["narration_engine"] == "fake_slow"
-    resp, _ = await tts(client, text="The rain fell.", kind="narration", cache=False)
-    assert resp.status == 200 and resp.headers["X-Engine"] == "fake_slow"
-    resp, _ = await tts(client, text="Stop!", delivery="shouting", cache=False)  # a quotation: the speech model
-    assert resp.headers["X-Engine"] == "fake"
-    resp, _ = await tts(client, text="Hello.", cache=False)
-    assert resp.headers["X-Engine"] == "fake"
-    from elvenreader_server.app import ENGINES_KEY
-
-    manager = client.server.app[ENGINES_KEY]
-    assert manager.status()["narration"]["engine"] == "fake_slow" and manager.active == "fake"  # side by side
-    # One model again: narration goes back to the speech model.
-    await client.put("/api/settings", json={"narration_engine": ""}, headers=AUTH)
-    resp, _ = await tts(client, text="The rain fell.", kind="narration", cache=False)
-    assert resp.headers["X-Engine"] == "fake"
-    assert (await client.put("/api/settings", json={"narration_engine": "nope"}, headers=AUTH)).status == 400
-
-
 async def test_a_site_setting_picks_the_computer_that_analyses_books(aiohttp_client, tmp_path):
     client = await aiohttp_client(make_app(make_cfg(tmp_path), specs=SPECS))
     s = await (await client.get("/api/settings", headers=AUTH)).json()

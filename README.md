@@ -1053,8 +1053,8 @@ follows what the site is used for:
 
 | You are… | On the GPU | Book analysis | New books' voices |
 |---|---|---|---|
-| **reading or listening** (a page in use, or audio playing) | speech model (and the narration model, if set), plus the LLM next to them (experts of 32 layers in RAM, `llm_cpu_moe_shared`, and one more per 0.5 GB the speech models need beyond 4 GB) | runs, about 1.5× slower (37 instead of 60 tokens/s next to VoxCPM2; 35 next to VoxCPM2 + OmniVoice) | wait |
-| **two or more people listening to new speech** (each asked for a passage not made yet within a minute) | the speech models only | stops at once; continues 3 minutes after there's been one such listener | wait |
+| **reading or listening** (a page in use, or audio playing) | speech model, plus the LLM next to it (experts of 32 layers in RAM, `llm_cpu_moe_shared`, and one more per 0.5 GB the speech model needs beyond 4 GB) | runs, about 1.5× slower (37 instead of 60 tokens/s next to VoxCPM2) | wait |
+| **two or more people listening to new speech** (each asked for a passage not made yet within a minute) | the speech model only | stops at once; continues 3 minutes after there's been one such listener | wait |
 | **designing voices** (and for `design_pause_s`, 10 min, after the last design) | speech model + voice designer (8.5 GB together) | paused | — |
 | **away** (nobody has used the site for `idle_after_s`, 5 min) | the LLM on the whole GPU (VoxCPM2 waits in system RAM), or the designer | full speed | created, one book at a time between analysis steps |
 
@@ -1326,24 +1326,9 @@ the audio cache key, so a changed fix never reuses stale audio. The API is `GET/
   first (how far it is after the passage its reader is playing; read-ahead comes after everyone's next
   passage), so the readers take turns. VoxCPM2 makes speech about 1.1-1.3× faster than real time, so
   with two readers of passages not made yet each gets about half of that: expect pauses between
-  passages. Passages already made (the cache, the book file) play at once. Two things help: book
-  analysis leaves the GPU while two or more people listen to new speech (see *How analysis shares the
-  GPU*), and a **narration model** (Settings → *Speech model* → *Narration*) reads the narration while
-  the speech model reads the dialogue, at the same time.
-
-**Narration model** (`narration_engine`, Settings). A second speech model loaded next to the first
-reads every narration passage: the narrator's, and a character's in the first person (Myne narrating
-*Ascendance of a Bookworm*). Every quotation stays with the speech model, which follows its delivery.
-The reading page and the book file say which passages are narration (`{"kind": "narration"}` to
-`/api/tts`), so they pick the same model and the same stored clips. With VoxCPM2 for speech and
-OmniVoice for narration (fast: 0.27 RTF; the narrator voices came from it), measured on this PC:
-both models together take 11.05 GB with Windows, and with the analysis LLM next to them (all its
-experts in RAM, 3 GB on the GPU) 14.1 GB of 16.3; analysis then writes 35 tokens/s (38 next to
-VoxCPM2 alone, 58 on the whole GPU) and reads its prompts at 200–250 tokens/s instead of ~370. It is
-only slower: where the experts are doesn't change what the model writes. Narration made earlier by the
-speech model isn't reused (each clip is stored under the model that made it), so it is made again
-with the narration model as it is played. Keep the choice fixed: switching back and forth would make
-every passage twice and change the narrator's sound mid-book.
+  passages. Passages already made (the cache, the book file) play at once. Book analysis leaves the GPU
+  while two or more people listen to new speech (see *How analysis shares the GPU*). For fewer pauses,
+  pick a faster speech model (OmniVoice is about 3.7× real time).
 * **Wrong voice for a character, or wrong speaker:** fix it in the cast panel, or click the line's
   speaker tag.
 * **An EPUB won't add:** the error says why (not an EPUB, no readable text). DRM-protected files
@@ -1358,7 +1343,7 @@ All `/api/*` routes except `/api/ping` need `Authorization: Bearer <token>`.
 | `GET /api/ping` | Liveness; no auth. |
 | `GET /api/health` | Version, default engine, loaded engine/state, voice count, cache stats. |
 | `GET /api/engines` · `POST /api/engines/{id}/load` · `POST /api/engines/unload` | Engines with capabilities, licence and measured RTF; make one the site's speech model; free the GPU. |
-| `GET/PUT /api/settings` `{speech_engine?, narration_engine?, voice_design_engine?, llm_mode?, llm_backend?, default_voice?, idle_after_s?, design_pause_s?, tuning?}` | Site settings (the Settings page); `narration_engine`: the model for narration (`""` = the speech model); `llm_backend`: `local` or `remote` (GET also gives `llm_local` and `llm_remote`, null when no server is set up). `tuning`: `{guidance?, temperature?}`, the speech model's defaults (GET gives each with the model's own value and range). `POST /api/tts` reads with the speech model; naming another `engine` is refused (409). |
+| `GET/PUT /api/settings` `{speech_engine?, voice_design_engine?, llm_mode?, llm_backend?, default_voice?, idle_after_s?, design_pause_s?, tuning?}` | Site settings (the Settings page); `llm_backend`: `local` or `remote` (GET also gives `llm_local` and `llm_remote`, null when no server is set up). `tuning`: `{guidance?, temperature?}`, the speech model's defaults (GET gives each with the model's own value and range). `POST /api/tts` reads with the speech model; naming another `engine` is refused (409). |
 | `POST /api/activity` · `GET /api/gpu` | An open page says someone is using the site (pages send it while you interact or audio plays) · what's on the GPU: the state (`reading`, `designing`, `idle`), the speech model and voice designer with loading progress, the analysis LLM and where it runs (`backend`: `local` / `remote`) (for the banner). |
 | `GET/PUT /api/queue` · `DELETE /api/queue/{book}` · `POST /api/queue/{book}/now` · `POST /api/queue/{book}/bottom` | Analysis queue: `{current, queued, casting}` (`current` also has `elapsed_s`, and `failed`, `last_failure`, `last_failure_ago_s`: its requests tried again) · `PUT {order: [book ids]}` puts those first, in that order · take a waiting book out (its status becomes `none`; `POST /api/books/{id}/analyze` continues it) · analyse a waiting book now (the current one keeps its progress and goes next) · send a book to the end (the current one stops and keeps its progress). Saved in `data/analysis-queue.json`. |
 | `GET/POST /api/voices` · `DELETE /api/voices/{id}` · `GET /api/voices/{id}/audio` · `POST /api/voices/design` | Voice store (`?all=1` adds character voices, `?details=1` everything with who uses it). |

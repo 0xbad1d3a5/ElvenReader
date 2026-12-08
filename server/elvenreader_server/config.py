@@ -44,11 +44,6 @@ class ServerConfig:
     models_dir: str = ""
     # Engine used when a request does not name one.
     default_engine: str = DEFAULT_ENGINE
-    # A second speech model, loaded next to it, for the narration (the narrator's, or a character's in the first
-    # person; never a quotation): it reads the narration at the same time as the speech model reads the dialogue,
-    # so two readers aren't served one line at a time. "" = the speech model reads everything. OmniVoice: fast,
-    # and the narrator voices came from it (VoiceStudio).
-    narration_engine: str = ""
     # Voice used when a request has not picked one. Empty = first voice in the store.
     default_voice: str = ""
     # Extra URLs to put in pairing codes, e.g. this PC's address on your own VPN

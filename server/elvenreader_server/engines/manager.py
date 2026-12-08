@@ -41,10 +41,13 @@ SERVER_ROOT = Path(__file__).resolve().parent.parent.parent
 
 
 def _code_version() -> str:
-    """The engine code (this package): a worker running older code is replaced rather than taken over."""
+    """The code a worker runs (worker, protocol, base and the engine modules; not this file or the registry, which
+    only the server runs): a worker running older code is replaced rather than taken over, and changes to the
+    server's side of the engines keep the loaded model."""
     h = hashlib.sha256()
     for f in sorted(Path(__file__).parent.glob("*.py")):
-        h.update(f.name.encode() + f.read_bytes())
+        if f.name not in ("manager.py", "registry.py"):
+            h.update(f.name.encode() + f.read_bytes())
     return h.hexdigest()[:16]
 
 
@@ -304,11 +307,10 @@ class _Slot:
 
 
 class EngineManager:
-    """Places on the GPU: the speech model the site reads with (`main`, loaded once and kept); a narration model
-    (`narration`, optional) that reads the narrator's lines next to it, so two readers (or a reader's narration and
-    dialogue) are made at the same time; and a voice designer (`design`) for when the design model is another one.
-    The designer is loaded only while voices are being designed and unloaded after `designer_idle_s`; it never
-    evicts the speech models. Each place serves one request at a time; the places run side by side."""
+    """Places on the GPU: the speech model the site reads with (`main`, loaded once and kept), and a voice designer
+    (`design`) for when the design model is another one. The designer is loaded only while voices are being designed
+    and unloaded after `designer_idle_s`; it never evicts the speech model. Each place serves one request at a
+    time; the places run side by side."""
 
     def __init__(
         self,
@@ -343,10 +345,7 @@ class EngineManager:
         self.park_speech = park_speech
         self.stats: dict[str, EngineStats] = {k: EngineStats() for k in specs}
         self._main = _Slot("main")
-        self._narrator = _Slot("narration")
         self._design = _Slot("design")
-        # The narration model (loaded in the narration slot), when it isn't the speech model itself.
-        self.narration: str | None = None
         self._reaper: asyncio.Task | None = None
         # The site's speech model (loaded in the main slot, now or on the first request).
         self.resident: str | None = None
@@ -381,12 +380,6 @@ class EngineManager:
     def designer(self) -> str | None:
         return self._design.active
 
-    def _slot_for(self, engine_id: str) -> _Slot:
-        """The narration model's requests go to its own place; everything else to the speech model's."""
-        if self.narration and engine_id == self.narration and engine_id != self.resident:
-            return self._narrator
-        return self._main
-
     @property
     def state(self) -> str:
         return self._main.state
@@ -418,10 +411,6 @@ class EngineManager:
             "speech": {"engine": self._main.loading or self.active, "label": label(self._main.loading or self.active),
                        "state": self._main.state, "loading_s": round(time.monotonic() - self._main.since, 1)
                        if self._main.loading else None, "expected_s": expected(self._main)},
-            "narration": {"engine": self._narrator.loading or self._narrator.active,
-                          "label": label(self._narrator.loading or self._narrator.active), "state": self._narrator.state,
-                          "loading_s": round(time.monotonic() - self._narrator.since, 1)
-                          if self._narrator.loading else None, "expected_s": expected(self._narrator)},
             "voice_designer": {"engine": self._design.loading or self.designer,
                                "label": label(self._design.loading or self.designer), "state": self._design.state,
                                "loading_s": round(time.monotonic() - self._design.since, 1)
@@ -648,9 +637,9 @@ class EngineManager:
 
     @property
     def parked_vram_gb(self) -> float:
-        """VRAM the parked speech models still hold (their CUDA context and graphs): the LLM leaves room for it."""
-        return sum(w.spec.parked_vram_gb for w in (self._main.worker, self._narrator.worker)
-                   if w is not None and w.alive and w.parked)
+        """VRAM the parked speech model still holds (its CUDA context and graphs): the LLM leaves room for it."""
+        w = self._main.worker
+        return w.spec.parked_vram_gb if w is not None and w.alive and w.parked else 0.0
 
     async def wait_settled(self, timeout: float = 30.0) -> None:
         """Wait (at most `timeout`) until the speech model is back on the GPU and the speech asked for meanwhile
@@ -658,9 +647,9 @@ class EngineManager:
         return from idle take 23 s instead of 2."""
         end = time.monotonic() + timeout
         while time.monotonic() < end:
-            busy = self._speaking or any(
-                slot.loading or (slot.worker is not None and slot.worker.parked) or slot.waiting or slot.lock.locked()
-                for slot in (self._main, self._narrator))
+            slot = self._main
+            busy = self._speaking or (slot.loading or (slot.worker is not None and slot.worker.parked) or slot.waiting
+                                      or slot.lock.locked())
             if not busy:
                 return
             await asyncio.sleep(0.25)
@@ -671,24 +660,11 @@ class EngineManager:
         self.resident = engine_id
         async with self._main.lock:
             await self._ensure(self._main, spec)
-        if self.narration == engine_id:  # it reads the narration too now: the narration place isn't needed
-            async with self._narrator.lock:
-                await self._stop(self._narrator)
-
-    async def preload_narration(self, engine_id: str | None) -> None:
-        """Load the narration model next to the speech model (None, or the speech model itself: stop it)."""
-        self.narration = engine_id or None
-        async with self._narrator.lock:
-            if not engine_id or engine_id == self.resident:
-                await self._stop(self._narrator)
-                return
-            await self._ensure(self._narrator, self.spec(engine_id))
 
     async def unload(self) -> None:
         """Free the GPU entirely (e.g. before running something else on it)."""
-        async with self._main.lock, self._narrator.lock, self._design.lock:
+        async with self._main.lock, self._design.lock:
             await self._stop(self._design)
-            await self._stop(self._narrator)
             await self._stop(self._main)
 
     async def unload_designer(self) -> None:
@@ -700,9 +676,8 @@ class EngineManager:
         """Hold the GPU for something else (the dramatization LLM). The voice designer is unloaded; the speech
         model too only with `evict` (otherwise it stays loaded and speech keeps being served meanwhile)."""
         if evict:
-            async with self._main.lock, self._narrator.lock, self._design.lock:
+            async with self._main.lock, self._design.lock:
                 await self._stop(self._design)
-                await self._park_or_stop(self._narrator)
                 await self._park_or_stop(self._main)
                 yield
         else:
@@ -729,7 +704,7 @@ class EngineManager:
     @property
     def tts_waiting(self) -> bool:
         """True when synthesis requests are queued behind the current GPU holder."""
-        return self._main.waiting > 0 or self._narrator.waiting > 0
+        return self._main.waiting > 0
 
     def idle_seconds(self) -> float:
         """Seconds since speech was last requested or produced (voice design doesn't count)."""
@@ -741,7 +716,6 @@ class EngineManager:
         if self._reaper:
             self._reaper.cancel()
         await self._stop(self._design)
-        await self._stop(self._narrator)
         await self._stop(self._main)
 
     # -- synthesis -----------------------------------------------------------
@@ -749,7 +723,7 @@ class EngineManager:
     def synthesize(self, engine_id: str, payload: dict, rank: Callable[[], float] | None = None):
         """Async iterator: StreamStart, AudioChunk..., Done. Raises EngineError. `rank`: how urgent it is (lower
         first; see RankedLock), e.g. how far ahead of a reader's playback the passage is."""
-        return self._speech(self._run(self._slot_for(engine_id), engine_id, {"op": "synth", **payload}, rank=rank))
+        return self._speech(self._run(self._main, engine_id, {"op": "synth", **payload}, rank=rank))
 
     async def _speech(self, stream):
         """Marks speech (reading) as going on, for idle_seconds: voice design doesn't count as listening."""

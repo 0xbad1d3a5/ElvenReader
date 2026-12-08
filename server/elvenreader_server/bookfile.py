@@ -188,15 +188,14 @@ class Renderer:
         return self.get(voice_id) or self.default
 
     def render(self, seg: dict) -> Render | None:
-        from .app import engine_for, line_tuning, synthesis_key
+        from .app import line_tuning, synthesis_key
         from .pronunciation import apply
 
         text = clean_text(seg["text"])
         voice = self.voice(seg.get("voice"))
         if self.spec is None or voice is None or not is_speakable(text) or len(text) > MAX_TEXT_CHARS:
             return None
-        # Narration may be read by the narration model (app.engine_for), as /api/tts does.
-        engine_id = engine_for(self.cfg, self.specs, self.models_dir, seg.get("kind") == "narration")
+        engine_id = self.cfg.default_engine
         spec = self.specs[engine_id]
         final = apply(engine_text(spec, text), self.entries, self.formats.get(spec.phonemes))
         delivery = ((seg.get("delivery") or "").strip() or None) if spec.delivery else None

@@ -1451,16 +1451,9 @@ MOE_LAYER_GB = 0.5  # one layer's experts of the default LLM (Qwen3.5-35B-A3B Q4
 
 
 def speech_model_extra_layers(cfg) -> int:
-    """More layers' experts kept in RAM in shared mode when the speech models need more VRAM than OmniVoice alone
-    (VoxCPM2 ~7 GB: 6 more; with OmniVoice reading the narration next to it, 11 GB: 14 more), so they all still
-    fit on the GPU together."""
-    from .engines.registry import ENGINES
-
-    spec = ENGINES.get(cfg.default_engine)
-    speech_gb = spec.vram_gb if spec else SHARED_BASE_VRAM_GB
-    narration = ENGINES.get(cfg.narration_engine) if cfg.narration_engine != cfg.default_engine else None
-    extra = speech_gb + (narration.vram_gb if narration else 0.0) - SHARED_BASE_VRAM_GB
-    return max(0, math.ceil(extra / MOE_LAYER_GB - 1e-9))
+    """More layers' experts kept in RAM in shared mode when the speech model needs more VRAM than OmniVoice
+    (VoxCPM2 ~7 GB: 6 more), so they both still fit on the GPU together."""
+    return max(0, math.ceil((speech_models_gb(cfg) - SHARED_BASE_VRAM_GB) / MOE_LAYER_GB - 1e-9))
 
 
 LLM_SHARED_MIN_GB = 3.0  # the LLM next to the speech models with every expert in RAM: attention, cache, buffers
@@ -1491,15 +1484,13 @@ def speech_models_gb(cfg) -> float:
     from .engines.registry import ENGINES
 
     spec = ENGINES.get(cfg.default_engine)
-    narration = ENGINES.get(cfg.narration_engine) if cfg.narration_engine != cfg.default_engine else None
-    return (spec.vram_gb if spec else SHARED_BASE_VRAM_GB) + (narration.vram_gb if narration else 0.0)
+    return spec.vram_gb if spec else SHARED_BASE_VRAM_GB
 
 
 def shared_fits(cfg) -> bool:
-    """Whether the analysis LLM fits on the GPU next to the speech models. Breeze TTS 2 (9 GB) with OmniVoice
-    narrating (4 GB) took 14 GB with Windows, measured: the LLM's 3 GB more would spill into system memory, which
-    Windows does without an error and which slows the speech and the LLM alike. Then analysis waits while someone
-    reads, as with two readers. VoxCPM2 (7 GB) with OmniVoice: 14.1 GB with the LLM, it fits."""
+    """Whether the analysis LLM fits on the GPU next to the speech model (its 3 GB more would otherwise spill
+    into system memory, which Windows does without an error and which slows the speech and the LLM alike; then
+    analysis waits while someone reads, as with two readers)."""
     total = gpu_total_gb()
     return total is None or speech_models_gb(cfg) + LLM_SHARED_MIN_GB + DESKTOP_VRAM_GB <= total
 
@@ -2970,8 +2961,6 @@ class Analyzer:
         manager = self.app[ENGINES_KEY]
         try:
             await manager.preload(self.app[CONFIG_KEY].default_engine)
-            if self.app[CONFIG_KEY].narration_engine:
-                await manager.preload_narration(self.app[CONFIG_KEY].narration_engine)
         except Exception as exc:  # noqa: BLE001 - the first request will report it
             logger.warning("could not load the speech model: %s", exc)
 

@@ -175,7 +175,6 @@ def settings_json(app: web.Application) -> dict:
     default = store.default(cfg.default_voice)
     return {
         "speech_engine": cfg.default_engine,
-        "narration_engine": cfg.narration_engine,
         "voice_design_engine": cfg.voice_design_engine,
         "default_voice": default.id if default else "",
         "voices": [{"id": v.id, "name": v.name} for v in store.list() if v.source != "character"],
@@ -218,9 +217,8 @@ async def settings_get(request: web.Request) -> web.Response:
 
 
 async def settings_put(request: web.Request) -> web.Response:
-    """{speech_engine?, narration_engine?, voice_design_engine?, llm_mode?, default_voice?, idle_after_s?,
-    design_pause_s?, tuning?}. Changing the speech model (or the narration model: "" for none) loads it (about a
-    minute) in the background; GET shows when it's ready. `tuning`
+    """{speech_engine?, voice_design_engine?, llm_mode?, default_voice?, idle_after_s?, design_pause_s?, tuning?}.
+    Changing the speech model loads it (about a minute) in the background; GET shows when it's ready. `tuning`
     ({"guidance": 2, "temperature": 1}) sets the speech model's defaults (engine_options); lines are made again
     with them as they are played."""
     from .config import save_settings
@@ -292,14 +290,6 @@ async def settings_put(request: web.Request) -> web.Response:
         spec = manager.specs.get(speech)
         if spec is None or not spec.installed(manager.models_dir):
             return _json_error(400, f"{speech} is not installed on the PC")
-    narration = body.get("narration_engine")
-    if narration is not None:
-        narration = str(narration).strip()
-        spec = manager.specs.get(narration) if narration else None
-        if narration and (spec is None or not spec.installed(manager.models_dir)):
-            return _json_error(400, f"{narration} is not installed on the PC")
-        if narration != app[CONFIG_KEY].narration_engine:
-            changes["narration_engine"] = narration
     if changes:
         save_settings(app[CONFIG_KEY], **changes)
         if "voice_design_engine" in changes:
@@ -321,15 +311,6 @@ async def settings_put(request: web.Request) -> web.Response:
                 logger.warning("could not load %s: %s", speech, exc.detail)
 
         app[EXTRA_KEY]["loading"] = asyncio.ensure_future(load())
-        await asyncio.sleep(0)
-    if "narration_engine" in changes or speech:
-        async def load_narration():
-            try:
-                await manager.preload_narration(app[CONFIG_KEY].narration_engine)
-            except EngineError as exc:
-                logger.warning("could not load the narration model: %s", exc.detail)
-
-        app[EXTRA_KEY]["loading_narration"] = asyncio.ensure_future(load_narration())
         await asyncio.sleep(0)
     return web.json_response(settings_json(app))
 
@@ -703,16 +684,6 @@ def synthesis_key(cfg: ServerConfig, engine_id: str, spec: EngineSpec, voice, te
     )
 
 
-def engine_for(cfg: ServerConfig, specs: dict, models_dir, narration: bool) -> str:
-    """The speech model a passage is read with: the narration model (Settings) for narration, in whatever voice
-    reads it (the book's narrator, or a character narrating in the first person); the speech model for every
-    quotation, which follows its delivery (VoxCPM2: "(shouting, urgent)")."""
-    engine = cfg.narration_engine
-    if narration and engine and engine != cfg.default_engine and engine in specs and specs[engine].installed(models_dir):
-        return engine
-    return cfg.default_engine
-
-
 class SynthesisPlan:
     """Everything decided before synthesis: engine, voice, final text and cache key."""
 
@@ -726,12 +697,10 @@ class SynthesisPlan:
             self.voice = store.default(cfg.default_voice)
         if self.voice is None:
             raise EngineError("No voices on the PC yet. Import or upload one first.", 503)
-        # The site's speech models (Settings): the speech model, and the narration model for narration
-        # ({"kind": "narration"}: the reading page and the book file say which passages are); a request can't swap
-        # them for another.
-        self.engine_id = engine_for(cfg, manager.specs, manager.models_dir, _str(body, "kind") == "narration")
+        # The site's one speech model (Settings) reads everything; a request can't swap it for another.
+        self.engine_id = cfg.default_engine
         asked = _str(body, "engine")
-        if asked and asked not in (cfg.default_engine, cfg.narration_engine):
+        if asked and asked != cfg.default_engine:
             raise EngineError(f"The site reads with {cfg.default_engine}; change the speech model in Settings", 409)
         self.spec: EngineSpec = manager.spec(self.engine_id)
         if not self.spec.installed(manager.models_dir):
@@ -1048,7 +1017,6 @@ def make_app(
         state_dir=cfg.data_path / "workers",
     )
     app[ENGINES_KEY].resident = app[ENGINES_KEY].resident or cfg.default_engine
-    app[ENGINES_KEY].narration = cfg.narration_engine or None
     from .activity import ACTIVITY_KEY, Activity
 
     app[ACTIVITY_KEY] = Activity(cfg.idle_after_s, cfg.design_pause_s)
@@ -1065,11 +1033,6 @@ def make_app(
                     await app[ENGINES_KEY].preload(cfg.default_engine)
                 except EngineError as exc:
                     logger.warning("could not preload %s: %s", cfg.default_engine, exc.detail)
-                if cfg.narration_engine:
-                    try:
-                        await app[ENGINES_KEY].preload_narration(cfg.narration_engine)
-                    except EngineError as exc:
-                        logger.warning("could not preload %s: %s", cfg.narration_engine, exc.detail)
                 await app[ENGINES_KEY].drop_orphans()  # workers from before the restart nothing took over
             task = asyncio.ensure_future(_preload())
         else:

@@ -655,7 +655,7 @@ async function pollGpu(soon) {
   gpuTimer = setTimeout(pollGpu, msg ? 1000 : soon ? 1500 : 4000);
 }
 function gpuMessage(g) {
-  const sp = g.engines.speech || {}, nr = g.engines.narration || {}, dz = g.engines.voice_designer || {}, act = g.activity || {}, llm = g.llm || {};
+  const sp = g.engines.speech || {}, dz = g.engines.voice_designer || {}, act = g.activity || {}, llm = g.llm || {};
   const left = (x) => {
     const s = Math.round((x.expected_s || 30) - (x.loading_s || 0));
     return s > 1 ? `about ${s} s` : "nearly there";
@@ -663,8 +663,6 @@ function gpuMessage(g) {
   const prog = (x) => Math.min(0.95, (x.loading_s || 0) / Math.max(1, x.expected_s || 30));
   if (sp.state === "loading")
     return { text: `Loading the reading voice (${sp.label})\u2026 ${left(sp)}`, p: prog(sp), done: "The reading voice is ready" };
-  if (nr.state === "loading")
-    return { text: `Loading the narration voice (${nr.label})\u2026 ${left(nr)}`, p: prog(nr), done: "The narration voice is ready" };
   // Analysis on the inference server ("remote") never gives way to designing.
   const localLlm = llm.backend !== "remote";
   if (dz.state === "loading" && dz.label)
@@ -1617,14 +1615,6 @@ async function settingsView() {
     const speed = (e) => e.stats && e.stats.rtf ? ` \u00b7 ${e.stats.rtf < 1 ? (1 / e.stats.rtf).toFixed(1) + "\u00d7 real time" : "slower than real time"}` : "";
     const speech = h("select", {}, ...s.engines.map(e => h("option", { value: e.id }, e.label + speed(e))));
     speech.value = s.speech_engine;
-    // A second model for the narration (the narrator's, or a character's in the first person), next to the speech model.
-    const narration = h("select", {}, h("option", { value: "" }, "The speech model (one model for everything)"),
-      ...s.engines.map(e => h("option", { value: e.id }, e.label + speed(e))));
-    narration.value = s.narration_engine || "";
-    const nst = (s.status || {}).narration || {};
-    const narrationState = !s.narration_engine || s.narration_engine === s.speech_engine ? ""
-      : nst.state === "loading" ? `Loading ${nst.label}\u2026` : nst.state === "parked" ? `Loaded: ${nst.label} (in system RAM while the GPU does background work)`
-      : nst.engine ? `Loaded: ${nst.label}` : nst.state === "error" ? "\u26A0 It could not be loaded" : "Not loaded yet (it loads with the speech model)";
     const design = s.engines.find(e => e.id === s.voice_design_engine);
     const modes = [["adaptive", "Follow what I'm doing (recommended)"],
       ["shared", "Always share the GPU: analysis next to the speech model, even while designing"],
@@ -1648,10 +1638,19 @@ async function settingsView() {
       designing: `Right now: voices are being designed \u2014 analysis is paused (about ${Math.ceil((act.design_pause_left_s || 0) / 60)} more min).`,
       idle: "Right now: nobody is using the site \u2014 analysis has the whole GPU and new voices are being created." }[act.state] || "";
     const nowText = act.crowded && act.state !== "designing"
-      ? `Right now: ${Math.max(2, act.readers || 0)} people are listening to new speech \u2014 analysis is paused so the speech models have the GPU (it continues a few minutes after).`
+      ? `Right now: ${Math.max(2, act.readers || 0)} people are listening to new speech \u2014 analysis is paused so the speech model has the GPU (it continues a few minutes after).`
       : now;
     const st = s.status;
-    const state = st.loading ? `Loading ${st.loading}\u2026` : st.state === "parked" ? `Loaded: ${st.active} (in system RAM while the GPU does background work; back in about a second)` : st.active ? `Loaded: ${st.active}` : st.state === "error" ? `\u26A0 ${st.detail}` : "Not loaded yet (it loads with the first sentence)";
+    const stateText = (st) => st.loading ? `Loading ${st.loading}\u2026` : st.state === "parked" ? `Loaded: ${st.active} (in system RAM while the GPU does background work; back in about a second)` : st.active ? `Loaded: ${st.active}` : st.state === "error" ? `\u26A0 ${st.detail}` : "Not loaded yet (it loads with the first sentence)";
+    const stateEl = h("p", { class: "small" }, stateText(st));
+    // While the model loads, only this line follows it: rebuilding the form would undo changes not saved yet.
+    const follow = async () => {
+      try {
+        const now = (await get("/api/settings")).status;
+        stateEl.textContent = stateText(now);
+        if (now.loading && stateEl.isConnected) timer = setTimeout(follow, 3000);
+      } catch (e) { /* the next render shows it */ }
+    };
     const note = h("span", { class: "small" });
     // The speech model's defaults for the per-line settings (each line can still have its own).
     const TUNE_INFO = {
@@ -1673,12 +1672,11 @@ async function settingsView() {
       const tuning = {};
       for (const x of tunes) if (Number(x.slider.value) !== x.t.value) tuning[x.name] = Number(x.slider.value);
       if (Object.keys(tuning).length && !confirm("Change the speech defaults? Every line is made again with them as it is played (lines with their own settings keep them).")) return;
-      if (narration.value !== (s.narration_engine || "") && !confirm("Change the model that reads the narration? Narration is made again with it as it is played.")) return;
       if (where.value !== s.llm_backend && !confirm(`Analyse books on ${where.options[where.selectedIndex].text.split(" \u00b7 ")[0]} from now on? ` +
         "A book being analysed carries on there from where it is.")) return;
       save.disabled = true;
       try {
-        await api("PUT", "/api/settings", { speech_engine: speech.value, narration_engine: narration.value, llm_mode: mode.value,
+        await api("PUT", "/api/settings", { speech_engine: speech.value, llm_mode: mode.value,
           llm_backend: where.value, default_voice: voice.value,
           idle_after_s: Math.max(1, Number(idle.value) || 5) * 60, design_pause_s: Math.max(1, Number(pause.value) || 10) * 60,
           ...(Object.keys(tuning).length ? { tuning } : {}) });
@@ -1701,13 +1699,7 @@ async function settingsView() {
     el.replaceChildren(...nonNull([
       h("div", { class: "sr" }, h("h3", {}, "Speech model"),
         h("p", { class: "small muted" }, "The one model the whole site reads with: books, previews and voice tests. " +
-          "Only an idle site unloads it, for book analysis; it comes back when you do."), speech, h("p", { class: "small" }, state),
-        h("h4", { style: { margin: "14px 0 4px" } }, "Narration"),
-        h("p", { class: "small muted" }, "A second model, loaded next to the speech model, can read the narration (the narrator\u2019s, or a " +
-          "character\u2019s in the first person) while the speech model reads the dialogue, so two people reading aren\u2019t served one " +
-          "line at a time. Quotations always stay with the speech model, which follows their delivery. It needs room on the GPU " +
-          "for both; book analysis next to them gets less."), narration,
-        narrationState ? h("p", { class: "small" }, narrationState) : null),
+          "Only an idle site unloads it, for book analysis; it comes back when you do."), speech, stateEl),
       tunes.length ? h("div", { class: "sr" }, h("h3", {}, "Speech defaults"),
         h("p", { class: "small muted" }, "For every line of every book; a line\u2019s own settings (in its \u201cWho says this?\u201d dialog) win."),
         ...tunes.map(x => x.el)) : null,
@@ -1726,7 +1718,7 @@ async function settingsView() {
         modeBox),
       h("div", { class: "row", style: { display: "flex", gap: "8px", alignItems: "center" } }, save, note)]));
     clearTimeout(timer);
-    if (st.loading || nst.state === "loading") timer = setTimeout(render, 3000);
+    if (st.loading) timer = setTimeout(follow, 3000);
   }
   render().catch(e => tokenScreen.shown || $("#settings").replaceChildren(h("p", {}, "Error: " + e.message)));
 }
@@ -3135,7 +3127,6 @@ async function bookView(id) {
     const req = { text: u.text, book: st.id,
       sentence_pause_ms: next && next.pi === u.pi && next.ci === u.ci ? 120 : scene ? 1200 : 450,
       reader, seq, playing };
-    if (u.narration) req.kind = "narration";  // read by the narration model, when Settings has one
     if (st.language) req.language = st.language;
     if (TTS_FORMAT) req.format = TTS_FORMAT;
     if (u.voice || st.narrator) req.voice = u.voice || st.narrator;
