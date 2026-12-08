@@ -70,7 +70,8 @@ async def test_a_request_through_a_reverse_proxy_is_not_treated_as_this_pc(clien
     for header in ("X-Forwarded-For", "Forwarded", "X-Real-IP", "CF-Connecting-IP"):
         proxied = {header: "203.0.113.7"}
         assert f'"{TOKEN}"' not in await (await client.get("/books", headers=proxied)).text()
-        assert (await client.get("/", headers=proxied)).status == 404
+        r = await client.get("/", headers=proxied, allow_redirects=False)
+        assert r.status == 302 and r.headers["Location"] == "/books"  # not the links page: the library
     r = await client.post("/api/library/import", json={"path": "C:/x.epub"}, headers={**AUTH, "X-Forwarded-For": "203.0.113.7"})
     assert r.status == 403 and "this PC" in (await r.json())["error"]
 

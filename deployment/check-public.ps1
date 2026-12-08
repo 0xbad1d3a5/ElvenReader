@@ -15,7 +15,7 @@ $r = curl.exe -s -o NUL -w "%{http_code} %{redirect_url}" -m 30 (($u -replace '^
 Check "plain HTTP redirects to HTTPS" ($r -match '^30[18] https://') $r
 $r = Fetch "/books"; Check "reader page loads" ($r.Code -eq 200) "HTTP $($r.Code)"
 Check "no token embedded in the page" ($r.Body -match 'const EMBEDDED_TOKEN = null;') ""
-$r = Fetch "/"; Check "links page not served to the internet" ($r.Code -eq 404) "HTTP $($r.Code)"
+$r = curl.exe -s -o NUL -w "%{http_code} %{redirect_url}" -m 30 "$u/"; Check "/ sends visitors to the library, not the links page" ($r -eq "302 $u/books") $r
 $r = Fetch "/api/books"; Check "API needs a token" ($r.Code -eq 401) "HTTP $($r.Code)"
 $r = Fetch "/api/books" @{ Authorization = "Bearer $Token" }; Check "API works with a token" ($r.Code -eq 200) "HTTP $($r.Code)"
 '{"text":"Hello over the internet.","format":"opus"}' | Set-Content "$env:TEMP\cp.json" -Encoding ascii

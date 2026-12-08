@@ -39,7 +39,7 @@ Cloudflare, which serves `books.example.com` over HTTPS with its own certificate
    - adds the URL to `extra_urls` (links and QR codes);
    - restarts the server and deletes the token file.
 5. Run `.\check-public.ps1 -PublicUrl https://books.example.com -Token <a user token>`. It checks: a valid
-   certificate, HTTP redirected to HTTPS, no token in the page, `/` is 404, the API refuses requests without a
+   certificate, HTTP redirected to HTTPS, no token in the page, `/` redirects to `/books`, the API refuses requests without a
    token, speech comes back as Opus, and Cloudflare doesn't cache it.
 
 **Turn it off:** `Stop-Service cloudflared` in the VM (and `Set-Service cloudflared -StartupType Disabled`),

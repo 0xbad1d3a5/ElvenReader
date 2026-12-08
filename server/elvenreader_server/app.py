@@ -77,7 +77,8 @@ async def auth_middleware(request: web.Request, handler):
         return await handler(request)
     if path in _LOOPBACK_ONLY_PATHS:
         if not is_local(request):
-            raise web.HTTPNotFound()
+            # The links page (admin links and QR codes) is this PC's only; anyone else is sent to the library.
+            raise web.HTTPFound("/books")
         return await handler(request)
     from .profiles import USER_KEY, for_token
 
