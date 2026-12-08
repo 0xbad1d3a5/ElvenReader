@@ -61,17 +61,20 @@ def to_wav(data: bytes, start: float | None = None, end: float | None = None) ->
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / "upload"
             src.write_bytes(data)
-            # Only the uploaded file itself (no network or other files a crafted one might point to), and no more of it
-            # than a reference may be long.
-            proc = subprocess.run([ffmpeg, "-v", "error", "-nostdin", "-protocol_whitelist", "file,pipe", "-i", str(src),
-                                   "-t", str(MAX_REF_SECONDS + (start or 0) + 5), "-ac", "1", "-ar", "24000",
-                                   "-f", "s16le", "pipe:1"], capture_output=True, timeout=120,
-                                  creationflags=0x08000000 if os.name == "nt" else 0)
+            # Only the uploaded file itself (no network or other files a crafted one might point to), and from `start`
+            # no more of it than a reference may be long: a small file can't decode into gigabytes.
+            skip = max(0.0, start or 0.0)
+            proc = subprocess.run([ffmpeg, "-v", "error", "-nostdin", "-protocol_whitelist", "file,pipe",
+                                   "-ss", str(skip), "-i", str(src), "-t", str(MAX_REF_SECONDS + 5),
+                                   "-ac", "1", "-ar", "24000", "-f", "s16le", "pipe:1"], capture_output=True,
+                                  timeout=120, creationflags=0x08000000 if os.name == "nt" else 0)
         if proc.returncode != 0 or not proc.stdout:
             logger.warning("could not read an uploaded clip (%d bytes): %s", len(data),
                            proc.stderr.decode("utf-8", "replace")[-300:])
             raise AudioError("Could not read that audio file")
         pcm, rate = proc.stdout, 24000
+        # The decoded audio already starts at `start`.
+        start, end = (None if start is None else 0.0), (None if end is None else end - skip)
     n = len(pcm) // 2
     a = 0 if start is None else min(n, max(0, int(start * rate)))
     b = n if end is None else min(n, max(0, int(end * rate)))

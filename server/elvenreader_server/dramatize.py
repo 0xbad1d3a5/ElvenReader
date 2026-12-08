@@ -3754,10 +3754,10 @@ async def upload_book(request: web.Request) -> web.Response:
     from .permissions import can_book, forbidden
     from .profiles import current
 
-    if store.book(book_id) is not None and not can_book(request, book_id):
-        return forbidden("You can only change books you added")
     try:
         old_book = store.book(book_id)
+        if old_book is not None and not can_book(request, book_id):
+            return forbidden("You can only change books you added")
         store.save_book(book_id, body, added_by=current(request))
     except ValueError as exc:
         return web.json_response({"error": str(exc)}, status=400)
