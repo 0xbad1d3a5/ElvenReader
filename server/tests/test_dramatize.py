@@ -204,8 +204,7 @@ async def test_books_can_be_analysed_on_an_inference_server(aiohttp_client, aioh
     while the server restarts, it answers 503 once, which is tried again without changing how the schema is sent."""
     from aiohttp import web
 
-    monkeypatch.setattr(dz, "REMOTE_BUSY_DELAY_S", 0.01)
-    monkeypatch.setattr(dz, "REMOTE_DOWN_DELAY_S", 0.01)
+    monkeypatch.setattr(dz, "REMOTE_RETRY_FIRST_S", 0.01)
     seen, busy, unavailable = [], [2], [1]
 
     async def chat(request):
