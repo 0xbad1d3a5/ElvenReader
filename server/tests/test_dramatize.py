@@ -1441,6 +1441,24 @@ async def test_an_uploaded_epub_is_parsed_analysed_and_cast(drama_client, tmp_pa
     r = await c.post("/api/library/import", json={"path": str(path), "series": "Tea Books"}, headers=AUTH)
     again = await r.json()
     assert again["status"] == "done" and (again["series"], again["series_auto"]) == ("Tea Books", False)
+    # Someone else adding the same EPUB gets their own copy, already analysed; changing it leaves the original alone.
+    sam = await (await c.post("/api/users", json={"name": "Sam"}, headers=AUTH)).json()
+    SAM = {"Authorization": f"Bearer {sam['token']}"}
+    form = aiohttp.FormData()
+    form.add_field("epub", path.read_bytes(), filename="tea.epub", content_type="application/epub+zip")
+    mine = await (await c.post("/api/library/import", data=form, headers=SAM)).json()
+    assert mine["id"] == f"{book['id']}-{sam['id'].removeprefix('p-')}" and mine["status"] == "done"
+    assert mine["users"] == [sam["id"]] and mine["series"] == "Tea Books"
+    copy = await (await c.get(f"/api/books/{mine['id']}/script", headers=SAM)).json()
+    assert copy["can_edit"] and len(copy["characters"]) == len(s["characters"])
+    cid = copy["characters"][0]["id"]
+    r = await c.patch(f"/api/books/{mine['id']}/characters/{cid}", json={"role": "extra"}, headers=SAM)
+    assert r.status == 200
+    original = await (await c.get(f"/api/books/{book['id']}/script", headers=AUTH)).json()
+    assert next(ch for ch in original["characters"] if ch["id"] == cid)["role"] != "extra"
+    form = aiohttp.FormData()
+    form.add_field("epub", path.read_bytes(), filename="tea.epub", content_type="application/epub+zip")
+    assert (await (await c.post("/api/library/import", data=form, headers=SAM)).json())["id"] == mine["id"]
     r = await c.post("/api/library/import", json={"path": str(tmp_path / "missing.epub")}, headers=AUTH)
     assert r.status == 400
     assert (await c.post("/api/library/import", data=aiohttp.FormData({"x": "1"}), headers=AUTH)).status == 400

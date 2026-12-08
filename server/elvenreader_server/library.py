@@ -28,12 +28,15 @@ async def import_book(app: web.Application, path: Path, *, analyze: bool = True,
     """Parses and stores an EPUB; queues its analysis (and casting) unless it's already done. Returns the
     book's summary with its id and series. A book already in the library keeps its analysis (re-numbered if a
     newer parser split it differently). `series` names the book's series before the analysis starts (by default
-    it is detected from the title). `added_by`: the user whose library it joins."""
+    it is detected from the title). `added_by`: the user whose library it joins; a book already in someone else's
+    library is copied for them first (own_copy)."""
     from .dramatize import ANALYZER_KEY, DRAMA_STORE_KEY, migrate_ids, picture_refs, reset_for_analysis
     from .series import _write_meta_series, series_info
 
     store = app[DRAMA_STORE_KEY]
     book_id = await asyncio.to_thread(epub.book_id, path)
+    if added_by:
+        book_id = await asyncio.to_thread(own_copy, app, book_id, added_by)
     payload = await asyncio.to_thread(epub.parse, path)
     cover = payload.pop("cover")
     d = store.dir(book_id)
@@ -70,6 +73,49 @@ async def import_book(app: web.Application, path: Path, *, analyze: bool = True,
     info = series_info(app, book_id)
     return {**(store.summary(book_id) or {}), "id": book_id, "status": store.script(book_id).get("status", "none"),
             "series": info["series"], "series_auto": info["auto"], "series_detected": info["detected"]}
+
+
+def own_copy(app: web.Application, book_id: str, user: str) -> str:
+    """The book a user gets when they add this EPUB: the book itself when it's new or already theirs; otherwise
+    their own copy (`<id>-<user>`), made now if they have none. The copy starts with the original's analysis and
+    cast (so nothing is analysed again) and the user's bookmark; from then on their changes stay in their copy. Not
+    copied: the recorded speech (made again as they read) and the original's reports and logs."""
+    import json
+
+    from .dramatize import DRAMA_STORE_KEY
+    from .permissions import book_users
+
+    store = app[DRAMA_STORE_KEY]
+    if store.book(book_id) is None or user in book_users(app, book_id):
+        return book_id
+    copy_id = f"{book_id}-{user.removeprefix('p-')}"
+    if store.book(copy_id) is not None:
+        return copy_id
+    src, dst = store.dir(book_id), store.dir(copy_id)
+    tmp = dst.with_name(dst.name + ".copying")
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    for f in src.iterdir():
+        if f.name == "pictures" and f.is_dir():
+            shutil.copytree(f, tmp / f.name)
+        elif f.name in ("book.json", "book.epub", "script.json") or (f.name.startswith("cover") and f.suffix == ".jpg"):
+            shutil.copy2(f, tmp / f.name)
+    meta = store.summary(book_id) or {}
+    (tmp / "meta.json").write_text(json.dumps({**meta, "users": [user]}, ensure_ascii=False), encoding="utf-8")
+    marks = src / "bookmarks.json"
+    if marks.exists():
+        mine = {k: v for k, v in json.loads(marks.read_text(encoding="utf-8")).items() if k == user}
+        if mine:
+            (tmp / "bookmarks.json").write_text(json.dumps(mine, ensure_ascii=False), encoding="utf-8")
+    script = tmp / "script.json"
+    if script.exists():
+        s = json.loads(script.read_text(encoding="utf-8"))
+        if s.get("status") in ("queued", "running", "casting"):  # the original's analysis goes on there, not here
+            s.update(status="none", detail="copied while being analysed; analyse it to continue")
+            script.write_text(json.dumps(s, ensure_ascii=False), encoding="utf-8")
+    tmp.rename(dst)
+    logger.info("%s: copied to %s for %s", book_id, copy_id, user)
+    return copy_id
 
 
 def _store_pictures(store, book_id: str, epub_path: Path, refs: list[str]) -> int:

@@ -2,8 +2,9 @@
 
 Every user reads the whole library, except testers (a user's `role`), who see only the books they added. Each user
 changes only the books they added (a book's `users` in its meta.json):
-their analysis, cast, voices, pronunciations, series. The same EPUB added by two people is one book that both may
-change (its analysis and voices are shared). Books from before users are the owner's.
+their analysis, cast, voices, pronunciations, series. Adding an EPUB someone else has gives you your own copy of the
+book (library.own_copy); a book shared from before that may be changed by all its users. Books from before users are
+the owner's.
 
 The owner (profiles.py: the server's own token) is the admin and may change anything. Other users change only their
 books, the voices only their books' characters use, and pronunciations of their books (and of a series whose books

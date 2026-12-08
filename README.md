@@ -424,8 +424,11 @@ Content-Security-Policy blocks other scripts, such as an analytics beacon a prox
   here). The admin can change everything.
 * **Everyone else reads the whole library and changes only the books they added.** That covers the
   book's title, series, analysis, lines, cast, voices and pronunciations. A voice counts as theirs
-  when only their books' characters use it. The same EPUB added by two people is one book that
-  both can change.
+  when only their books' characters use it. Adding an EPUB that is already in someone else's library
+  gives you **your own copy** of it (its analysis and cast copied, so nothing is analysed again):
+  your changes stay in your copy and theirs in theirs. A voice both copies still use is changed for
+  one only by making a copy of it (the voice editor offers that). Books two people shared before
+  this stay shared until one of them deletes it (it only leaves their library) and adds it again.
 * Other people's books are **read-only**. They can still be read and listened to, and a wrong line
   can still be reported. Their library has two parts: **Your library** (the books they added) and
   the **Site library** (everyone else's, folded until opened). The reading page marks them
