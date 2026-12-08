@@ -54,6 +54,10 @@ class ServerConfig:
     # Extra URLs to put in pairing codes, e.g. this PC's address on your own VPN
     # ("http://10.8.0.2:3950"). They get links and QR codes on the server's page too.
     extra_urls: list = field(default_factory=list)
+    # Whether a browser on this computer itself (loopback, not through a reverse proxy) opens as the admin without a
+    # token, sees the links page and may add books by path. Turn it off where loopback also carries a tunnel or
+    # proxy (cloudflared on the same machine): then nothing depends on the proxy headers being there.
+    local_admin: bool = True
     # Load the default engine at start-up so the first sentence is not slow.
     preload: bool = True
     # Cut the models' start/end padding: readers wait for each sentence to

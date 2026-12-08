@@ -60,8 +60,9 @@ _PROXY_HEADERS = ("Forwarded", "X-Forwarded-For", "X-Real-IP", "CF-Connecting-IP
 
 def is_local(request: web.Request) -> bool:
     """Whether a request is from someone at this PC: from loopback and not passed on by a reverse proxy. Only they
-    get the admin token in the page, the links page, and adding books by path."""
-    return request.remote in _LOOPBACK and not any(h in request.headers for h in _PROXY_HEADERS)
+    get the admin token in the page, the links page, and adding books by path. Never, with local_admin off."""
+    return (request.app[CONFIG_KEY].local_admin and request.remote in _LOOPBACK
+            and not any(h in request.headers for h in _PROXY_HEADERS))
 
 
 def _json_error(status: int, detail: str) -> web.Response:

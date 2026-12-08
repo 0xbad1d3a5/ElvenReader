@@ -19,6 +19,8 @@ from . import epub
 
 logger = logging.getLogger("elvenreader.drama")
 
+MAX_UPLOAD_BYTES = 2 << 30  # an EPUB, or a book file with its recorded speech
+
 
 async def import_book(app: web.Application, path: Path, *, analyze: bool = True, cast: bool = True,
                       reanalyze: bool = False, engine: str | None = None, series: str | None = None,
@@ -124,8 +126,14 @@ async def import_route(request: web.Request) -> web.Response:
                 if part.name in ("epub", "book"):
                     suffix = SUFFIX if (part.filename or "").lower().endswith(SUFFIX) else ".epub"
                     tmp = uploads / f"{uuid.uuid4().hex}{suffix}"
+                    size = 0
                     with open(tmp, "wb") as f:
                         while chunk := await part.read_chunk(1 << 20):
+                            size += len(chunk)
+                            if size > MAX_UPLOAD_BYTES:  # streamed parts aren't held to client_max_size
+                                f.close()
+                                tmp.unlink(missing_ok=True)
+                                return web.json_response({"error": "That file is too big"}, status=413)
                             f.write(chunk)
                 elif part.name:
                     options[part.name] = (await part.text()).strip()

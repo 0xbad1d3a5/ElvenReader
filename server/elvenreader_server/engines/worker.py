@@ -28,6 +28,9 @@ def _prepare_environment(models_dir: str) -> None:
         os.environ.setdefault("TORCH_HOME", os.path.join(models_dir, "torch"))
         os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", os.path.join(models_dir, "torch", "inductor"))
         os.environ.setdefault("TRITON_CACHE_DIR", os.path.join(models_dir, "torch", "triton"))
+        # numba (librosa's cached functions) otherwise writes next to the package in the engine's environment, which
+        # the server's account may not change; there, Windows' tempfile retries its "access denied" endlessly.
+        os.environ.setdefault("NUMBA_CACHE_DIR", os.path.join(models_dir, "work", "numba"))
     os.environ.setdefault("TQDM_DISABLE", "1")
     os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")

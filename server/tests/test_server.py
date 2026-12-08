@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from elvenreader_server.app import make_app, viewer_url
+from elvenreader_server.app import CONFIG_KEY, make_app, viewer_url
 from elvenreader_server.audio import wav_bytes
 from elvenreader_server.config import ServerConfig, load_config
 from elvenreader_server.engines.manager import EngineError, EngineManager
@@ -74,6 +74,11 @@ async def test_a_request_through_a_reverse_proxy_is_not_treated_as_this_pc(clien
         assert r.status == 302 and r.headers["Location"] == "/books"  # not the links page: the library
     r = await client.post("/api/library/import", json={"path": "C:/x.epub"}, headers={**AUTH, "X-Forwarded-For": "203.0.113.7"})
     assert r.status == 403 and "this PC" in (await r.json())["error"]
+
+    # With local_admin off (a tunnel on the same machine), loopback is never trusted, headers or not.
+    client.server.app[CONFIG_KEY].local_admin = False
+    assert f'"{TOKEN}"' not in await (await client.get("/books")).text()
+    assert (await client.get("/", allow_redirects=False)).status == 302
 
 
 def test_viewer_links_carry_the_token_in_the_fragment():

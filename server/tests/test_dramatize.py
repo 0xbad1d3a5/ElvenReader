@@ -199,16 +199,21 @@ async def test_upload_analyse_correct_and_cast(drama_client):
 
 async def test_books_can_be_analysed_on_an_inference_server(aiohttp_client, aiohttp_server, tmp_path, monkeypatch):
     """Settings' "remote" analysis: the same requests go to an OpenAI-compatible server (llama-swap). Like vLLM with
-    speculative decoding there, this one fails JSON-schema requests, so the schema moves into the prompt; and like
-    llama-swap at its request limit, it sometimes answers 429, and the request waits for a free slot."""
+    speculative decoding there, this one fails JSON-schema requests, so the schema moves into the prompt; like
+    llama-swap at its request limit, it sometimes answers 429, and the request waits for a free slot; and like a proxy
+    while the server restarts, it answers 503 once, which is tried again without changing how the schema is sent."""
     from aiohttp import web
 
     monkeypatch.setattr(dz, "REMOTE_BUSY_DELAY_S", 0.01)
-    seen, busy = [], [2]
+    monkeypatch.setattr(dz, "REMOTE_DOWN_DELAY_S", 0.01)
+    seen, busy, unavailable = [], [2], [1]
 
     async def chat(request):
         body = await request.json()
         seen.append(body)
+        if unavailable[0]:
+            unavailable[0] -= 1
+            return web.json_response({"error": "upstream restarting"}, status=503)
         if busy[0]:
             busy[0] -= 1
             return web.json_response({"error": {"message": "Too many requests", "code": "concurrency_limit"}}, status=429)
@@ -236,7 +241,7 @@ async def test_books_can_be_analysed_on_an_inference_server(aiohttp_client, aioh
     s = await wait_done(c)
     assert s["status"] == "done", s
     assert s["lines"]["c0p1q0"]["speaker"] == "alice" and s["lines"]["c0p2q11"]["speaker"] == "tom"
-    assert seen[2].get("response_format") and not any("response_format" in b for b in seen[3:])
+    assert all(b.get("response_format") for b in seen[:4]) and not any("response_format" in b for b in seen[4:])
     label = next(b for b in seen[1:] if "quotes" in b["messages"][0]["content"])
     assert label["model"] == "qwen-x" and label["chat_template_kwargs"] == {"enable_thinking": False}
     assert label["logprobs"] and label["top_logprobs"]
@@ -2134,6 +2139,9 @@ async def test_users_read_everything_but_change_only_their_books(drama_client):
     assert r.status == 403 and "books you added" in (await r.json())["error"]
     assert (await c.patch("/api/books/book1/characters/alice", json={"role": "extra"}, headers=SAM)).status == 403
     assert (await c.post("/api/books/book1/analyze", json={}, headers=SAM)).status == 403
+    # Nor overwrite it by uploading another book under its id (which would also make it his).
+    r = await c.post("/api/books/book1", json={**book_payload(), "title": "Mine now", "reanalyze": True}, headers=SAM)
+    assert r.status == 403 and (await (await c.get("/api/books", headers=SAM)).json())["books"][0]["can_edit"] is False
     assert (await c.post("/api/pronunciations", json={"term": "Alice", "respelling": "Aleese", "scope": "book",
                                                       "book": "book1"}, headers=SAM)).status == 403
     # ...but may report wrong analysis and keep a place in it.

@@ -96,7 +96,6 @@ $result = Invoke-Command -VMName $VMName -Credential $cred -ArgumentList $Restar
         $p = Start-Process C:\Tools\uv\uv.exe -ArgumentList "pip", "install", "--python", "$root\server\.venv\Scripts\python.exe", "-e", "$root\server" `
             -Wait -PassThru -NoNewWindow -RedirectStandardError "$root\deploy-pip.log"
         if ($p.ExitCode -ne 0) { Write-Warning "pip install exit $($p.ExitCode) (see $root\deploy-pip.log)" }
-        icacls $root /grant "elvenreader:(OI)(CI)M" /T /Q | Out-Null
     }
     if ($restart) { Start-ScheduledTask "ElvenReader server" }
     [pscustomobject]@{ Changed = $changed; Removed = $removed; Restarted = $restart; Pip = $pip; Git = (Test-Path "$root\.git") }

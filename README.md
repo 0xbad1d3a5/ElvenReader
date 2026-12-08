@@ -347,6 +347,7 @@ in `server\data\config.json` (git-ignored, contains the token):
 | `models_dir` | `models` (repo root) | Engine venvs, model weights, compile caches, LLM files. |
 | `default_engine` / `default_voice` | `voxcpm` / first voice | The site's speech model (set on the Settings page) / the voice used when the reader doesn't choose. |
 | `extra_urls` | `[]` | More addresses for the links and QR codes on the Users page, e.g. `["http://10.8.0.2:3950"]` for the PC on your VPN. |
+| `local_admin` | `true` | A browser on this PC itself (loopback, no reverse-proxy headers) opens as the admin without a token, gets the links page (`/`) and may add books by path. Turn it off when a tunnel or reverse proxy on the same machine forwards visitors on loopback. |
 | `preload` | `true` | Load the default engine at start-up. |
 | `engine_options` | `{}` | Per engine, e.g. `{"omnivoice": {"num_step": 16}, "indextts": {"compile": true}}`. |
 | `sentence_pause_ms`, `trim_silence`, `level_speech` | `300`, `true`, `true` | Pacing between sentences; every clip at one loudness. |

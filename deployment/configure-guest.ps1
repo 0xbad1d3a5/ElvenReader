@@ -1,6 +1,8 @@
 # Makes the VM look after itself: Windows Update installs and restarts at night only and never installs drivers
 # (an NVIDIA driver from Windows Update would replace the GPU-P one), and cloudflared updates itself
-# (cloudflared-update.ps1, daily 04:30). Run elevated on the host; safe to run again.
+# (cloudflared-update.ps1, daily 04:30). Also locks the server account out of everything but its data and caches
+# (lock-guest-acls.ps1) and turns off local_admin, since cloudflared reaches the server on loopback. Run elevated on
+# the host; safe to run again. local_admin takes effect when the server next restarts.
 param(
     [string]$VMName = "ElvenReader",
     [string]$Credential = "E:\Hyper-V\ElvenReader\guest-credential.xml",
@@ -8,8 +10,9 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $cred = Import-Clixml $Credential
-Copy-VMFile -Name $VMName -SourcePath (Join-Path $PSScriptRoot "cloudflared-update.ps1") -DestinationPath "C:\Transfer\cloudflared-update.ps1" `
-    -CreateFullPath -FileSource Host -Force
+foreach ($f in "cloudflared-update.ps1", "lock-guest-acls.ps1") {
+    Copy-VMFile -Name $VMName -SourcePath (Join-Path $PSScriptRoot $f) -DestinationPath "C:\Transfer\$f" -CreateFullPath -FileSource Host -Force
+}
 
 Invoke-Command -VMName $VMName -Credential $cred -ArgumentList $UpdateHour -ScriptBlock {
     param($hour)
@@ -32,6 +35,7 @@ Invoke-Command -VMName $VMName -Credential $cred -ArgumentList $UpdateHour -Scri
     New-Item -ItemType Directory -Force $dir | Out-Null
     icacls $dir /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" /Q | Out-Null
     Move-Item C:\Transfer\cloudflared-update.ps1 "$dir\cloudflared-update.ps1" -Force
+    Move-Item C:\Transfer\lock-guest-acls.ps1 "$dir\lock-guest-acls.ps1" -Force
     icacls "$dir\*" /reset /Q | Out-Null
     $action = New-ScheduledTaskAction -Execute "powershell.exe" `
         -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$dir\cloudflared-update.ps1`""
@@ -41,4 +45,9 @@ Invoke-Command -VMName $VMName -Credential $cred -ArgumentList $UpdateHour -Scri
         -Description "Updates cloudflared (the ElvenReader tunnel) to Cloudflare's latest signed release." -Force | Out-Null
     "cloudflared update task: daily 04:30"
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$dir\cloudflared-update.ps1" -Check
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$dir\lock-guest-acls.ps1"
+    # Edited with Python's json: Windows PowerShell's ConvertTo-Json turns one-item lists into plain values.
+    & C:\ElvenReader\server\.venv\Scripts\python.exe -c ("import json, pathlib; p = pathlib.Path(r'C:\ElvenReader\server\data\config.json'); " +
+        "c = json.loads(p.read_text(encoding='utf-8-sig')); c['local_admin'] = False; p.write_text(json.dumps(c, indent=2), encoding='utf-8')")
+    "local_admin: off (from the server's next restart)"
 } | Write-Host

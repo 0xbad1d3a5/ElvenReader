@@ -14,7 +14,8 @@ VM ──> 192.168.250.1:9292 ── port forward ──> 10.8.0.4:9292 (170HX, 
 | `build-vm.ps1` | How the VM was made: Windows 11 Pro applied from the official ISO onto a VHDX, the host's NVIDIA driver copied in for GPU-P, an unattended local account, Gen 2 + Secure Boot + vTPM, a GPU partition. Edit the paths and `$NvDir` (the driver folder under `DriverStore\FileRepository`) first. |
 | `wg-watchdog.ps1`, `install-watchdog.ps1` | Keep the 170HX tunnel up: a SYSTEM task at boot and every 5 minutes restarts or reinstalls it, removing adapters a crash left behind (what took it down on Nov 20, 2026). |
 | `gpu-driver-sync.ps1`, `install-gpu-driver-sync.ps1` | Keep the VM's GPU driver matching the host's: a SYSTEM task at boot and every 30 minutes. After a host NVIDIA driver update it shuts the VM down, copies the new driver package and NVIDIA's libraries into its disk offline, and starts it again (`-DryRun` only reports). Log: `C:\ProgramData\ElvenReaderGpuSync\gpu-driver-sync.log`. |
-| `configure-guest.ps1`, `cloudflared-update.ps1` | Make the VM look after itself: Windows Update installs and restarts at 03:00 only and never installs drivers; cloudflared (which doesn't update itself on Windows) is updated daily at 04:30 to Cloudflare's latest signed release, when there is one. Log in the VM: `C:\ProgramData\ElvenReaderMaint\cloudflared-update.log`. |
+| `configure-guest.ps1`, `cloudflared-update.ps1`, `lock-guest-acls.ps1` | Make the VM look after itself: Windows Update installs and restarts at 03:00 only and never installs drivers; cloudflared (which doesn't update itself on Windows) is updated daily at 04:30 to Cloudflare's latest signed release, when there is one. Also: the server account may change only `server\data` and the model caches (`models\hf`, `modelscope`, `torch`, `work`), not the code, its environments, `C:\Tools`, or the folders deploys and updates are staged in (so a compromised server can't plant something an administrator or SYSTEM runs later); and `local_admin` is turned off. Log in the VM: `C:\ProgramData\ElvenReaderMaint\cloudflared-update.log`. |
+| `install-vm-network-acl.ps1` | Keep the VM off the home network: Hyper-V rules on its network adapter (enforced by the host, out of the VM's reach) block all private address ranges both ways, except the site forwarded from the host (TCP 3950) and analysis forwarded to the 170HX (TCP 9292 on the host). The internet stays reachable. `-Remove` takes them off. |
 | `install-cloudflared.ps1`, `check-public.ps1` | Put the site on the internet through a Cloudflare Tunnel (below), and check it from outside. |
 
 ## Public access: https://reader.example.com
@@ -26,9 +27,9 @@ Cloudflare, which serves `reader.example.com` over HTTPS with its own certificat
   (`<id>.cfargotunnel.com`), not to this home's IP. When the ISP changes the IP, the tunnel reconnects from the
   new one; nothing in DNS changes.
 - **Nothing at home listens on the internet,** and the home IP isn't published.
-- **The proxy headers matter:** requests through the tunnel carry `CF-Connecting-IP` / `X-Forwarded-For`, so the
-  server treats them as remote even though they arrive on the VM's loopback. They get no embedded admin token, no
-  links page (`/`) and no adding books by path (`app.is_local`).
+- **Loopback isn't trusted at all:** the tunnel arrives on the VM's loopback, so the VM's `config.json` has
+  `local_admin: false` (set by `configure-guest.ps1`). Nobody there gets the embedded admin token, the links page
+  (`/`) or adding books by path, whether or not the proxy headers (`CF-Connecting-IP`, `X-Forwarded-For`) are there.
 
 **Setup:**
 1. In the Cloudflare dashboard, go to **Networking → Tunnels** (Ctrl K, "Tunnels"). Create a tunnel (Cloudflared)
@@ -95,6 +96,7 @@ changing `server\engine-locks\`, run `setup-engines.ps1` in the VM.
 | Switch `ElvenReader-NAT` + NetNat | Internal network 192.168.250.0/24 (host .1, VM .10) |
 | Port forwards (`iphlpsvc`) | `0.0.0.0:3950` → VM :3950 (the home network); `192.168.250.1:9292` → 10.8.0.4:9292 (170HX) |
 | Firewall rules | "ElvenReader server (TCP 3950)" inbound; "ElvenReader VM to 170HX" (only the VM may reach :9292) |
+| VM network rules | Hyper-V extended ACLs on the VM's adapter: no private addresses either way except TCP 3950 in and 9292 out to the host (`install-vm-network-acl.ps1`) |
 | WireGuard tunnel `170HX` | Service `WireGuardTunnel$170HX`, to the 170HX at 10.8.0.4 |
 | Task "WireGuard 170HX watchdog" | SYSTEM, boot + every 5 min; `C:\Program Files\WireGuardWatchdog`; log `C:\ProgramData\WireGuardWatchdog` |
 | Task "ElvenReader GPU driver sync" | SYSTEM, boot + every 30 min; `C:\Program Files\ElvenReaderGpuSync`; log `C:\ProgramData\ElvenReaderGpuSync`; last synced driver in `E:\Hyper-V\ElvenReader\gpu-driver.txt` |
@@ -106,7 +108,7 @@ changing `server\engine-locks\`, run `setup-engines.ps1` in the VM.
 | Piece | What it is |
 |---|---|
 | Windows 11 Pro 26H2 | Computer `ELVENREADER`; not activated (works, with a watermark) |
-| Accounts | `eradmin` (administrator, for maintenance), `elvenreader` (standard user that runs the server) |
+| Accounts | `eradmin` (administrator, for maintenance), `elvenreader` (standard user that runs the server; it can change only `server\data` and the model caches) |
 | Task "ElvenReader server" | At boot as `elvenreader`, runs `server\run-service.ps1` (restarts the server if it stops); log `server\data\service.log` |
 | Service `cloudflared` | The tunnel to Cloudflare; token in `C:\ProgramData\cloudflared\token`; restarts itself on failure |
 | Task "cloudflared update" | SYSTEM, daily 04:30; `C:\Program Files\ElvenReaderMaint`; log `C:\ProgramData\ElvenReaderMaint` |
@@ -134,6 +136,7 @@ there are one-off setup and diagnosis leftovers; they can be deleted.
 **Not automatic / open**
 - **Backups:** none. `server\data` exists only in the VM's disk.
 - Deploying code (`deploy.ps1`) and the engines (`setup-engines.ps1` in the VM).
-- Analysis depends on the 170HX being free (see above).
-- The admin token has been shared in links and chats; give it a new link (Users page) when convenient, and give
-  each person their own user.
+- Analysis depends on the 170HX being free (see above). A dropped connection to it (or a 502/503/504 while it
+  restarts) is retried for 10 minutes before the book stops with an error.
+- Cloudflare Access (Zero Trust) in front of the hostname would stop unauthenticated visitors at Cloudflare, before
+  anything reaches the VM; it costs everyone an email code once a month. Not set up.

@@ -1674,6 +1674,10 @@ class LocalLlm:
 
 REMOTE_BUSY_WAITS = 120  # tries while the analysis server is at its request limit (about an hour in all)
 REMOTE_BUSY_DELAY_S = 2.0  # the first wait; each one longer, up to 30 s
+# While the analysis server can't be reached or its proxy answers 502/503/504 (the tunnel to it dropped, llama-swap
+# restarting or swapping models), the request keeps trying this long: the host's tunnel watchdog runs every 5 minutes.
+REMOTE_DOWN_WAIT_S = 600.0
+REMOTE_DOWN_DELAY_S = 5.0  # the first wait; longer the longer it's down, up to 30 s
 
 
 class RemoteLlm:
@@ -1703,6 +1707,17 @@ class RemoteLlm:
         self.busy_since = self.busy_since or time.monotonic()
         try:
             busy_waits = 0
+            down_since: float | None = None
+
+            async def down(why: str) -> None:
+                nonlocal down_since
+                now = time.monotonic()
+                down_since = down_since or now
+                if now - down_since > REMOTE_DOWN_WAIT_S:
+                    raise LlmError(why)
+                logger.warning("%s; trying again", why)
+                await asyncio.sleep(min(30.0, REMOTE_DOWN_DELAY_S + (now - down_since) / 4))
+
             while True:
                 in_prompt = self.schema_in_prompt
                 body = {
@@ -1729,7 +1744,12 @@ class RemoteLlm:
                 except asyncio.TimeoutError as exc:
                     raise LlmError("The analysis server timed out") from exc
                 except (OSError, ClientConnectionError) as exc:
-                    raise LlmError(f"The analysis server can't be reached ({self.url}): {exc}") from exc
+                    await down(f"The analysis server can't be reached ({self.url}): {exc}")
+                    continue
+                if status in (502, 503, 504):
+                    await down(f"Analysis server HTTP {status}: {str(data)[:300]}")
+                    continue
+                down_since = None
                 if status == 429 and busy_waits < REMOTE_BUSY_WAITS:
                     # Its request limit is shared with everyone else using the server: wait for a free slot.
                     busy_waits += 1
@@ -3731,8 +3751,11 @@ async def upload_book(request: web.Request) -> web.Response:
     if not isinstance(body.get("chapters"), list):
         return web.json_response({"error": "chapters missing"}, status=400)
     store = request.app[DRAMA_STORE_KEY]
+    from .permissions import can_book, forbidden
     from .profiles import current
 
+    if store.book(book_id) is not None and not can_book(request, book_id):
+        return forbidden("You can only change books you added")
     try:
         old_book = store.book(book_id)
         store.save_book(book_id, body, added_by=current(request))

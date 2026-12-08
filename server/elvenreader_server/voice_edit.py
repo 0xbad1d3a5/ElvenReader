@@ -61,8 +61,11 @@ def to_wav(data: bytes, start: float | None = None, end: float | None = None) ->
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / "upload"
             src.write_bytes(data)
-            proc = subprocess.run([ffmpeg, "-v", "error", "-i", str(src), "-ac", "1", "-ar", "24000", "-f", "s16le",
-                                   "pipe:1"], capture_output=True, timeout=120,
+            # Only the uploaded file itself (no network or other files a crafted one might point to), and no more of it
+            # than a reference may be long.
+            proc = subprocess.run([ffmpeg, "-v", "error", "-nostdin", "-protocol_whitelist", "file,pipe", "-i", str(src),
+                                   "-t", str(MAX_REF_SECONDS + (start or 0) + 5), "-ac", "1", "-ar", "24000",
+                                   "-f", "s16le", "pipe:1"], capture_output=True, timeout=120,
                                   creationflags=0x08000000 if os.name == "nt" else 0)
         if proc.returncode != 0 or not proc.stdout:
             logger.warning("could not read an uploaded clip (%d bytes): %s", len(data),

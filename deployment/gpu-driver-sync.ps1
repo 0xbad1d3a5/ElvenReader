@@ -66,10 +66,24 @@ try {
         $win = Get-Partition -DiskNumber $disk.Number -PartitionNumber $win.PartitionNumber
     }
     $W = "$($win.DriveLetter):"
+    # The VM's disk is untrusted here: a junction or link planted in it (by anyone who took the VM over) could send
+    # this SYSTEM script's deletes and copies onto the host. Every folder written to, and every file replaced, must
+    # be a plain one; old driver folders are removed with rmdir, which deletes a junction without following it.
+    $noLink = {
+        param($p)
+        if ((Test-Path -LiteralPath $p) -and ((Get-Item -LiteralPath $p -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "refusing to write through a link or junction in the VM's disk: $p"
+        }
+    }
     $store = "$W\Windows\System32\HostDriverStore\FileRepository"
+    foreach ($p in "$W\Windows", "$W\Windows\System32", "$W\Windows\SysWOW64", "$W\Windows\System32\HostDriverStore", $store) {
+        & $noLink $p
+    }
     New-Item -ItemType Directory -Force $store | Out-Null
-    Get-ChildItem $store -Directory -Filter "nv_disp*" | Where-Object Name -ne $pkg | ForEach-Object {
-        Log "removing the old $($_.Name)"; Remove-Item $_.FullName -Recurse -Force }
+    Get-ChildItem -LiteralPath $store -Force | Where-Object Name -like "nv_disp*" | ForEach-Object {
+        Log "removing $($_.Name)"; cmd.exe /c rmdir /s /q "`"$($_.FullName)`"" }
+    if (Get-ChildItem -LiteralPath $store -Force | Where-Object Name -like "nv_disp*") { throw "couldn't remove the old driver folders" }
+    foreach ($l in $libs) { & $noLink "$W\Windows\$($l.Dir)\$($l.File.Name)" }
     Copy-Item $src $store -Recurse -Force
     foreach ($l in $libs) { Copy-Item $l.File.FullName "$W\Windows\$($l.Dir)\" -Force }
     Log "copied $pkg and $(@($libs).Count) libraries into the VM"
