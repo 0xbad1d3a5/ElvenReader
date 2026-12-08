@@ -136,7 +136,7 @@ there are one-off setup and diagnosis leftovers; they can be deleted.
 **Not automatic / open**
 - **Backups:** none. `server\data` exists only in the VM's disk.
 - Deploying code (`deploy.ps1`) and the engines (`setup-engines.ps1` in the VM).
-- Analysis depends on the 170HX being free (see above). A dropped connection to it (or a 502/503/504 while it
-  restarts) is retried for 10 minutes before the book stops with an error.
+- Analysis depends on the 170HX being free (see above). Its requests never time out: a book waits as long as the
+  170HX is busy, unreachable or restarting, and goes on when it's back.
 - Cloudflare Access (Zero Trust) in front of the hostname would stop unauthenticated visitors at Cloudflare, before
   anything reaches the VM; it costs everyone an email code once a month. Not set up.

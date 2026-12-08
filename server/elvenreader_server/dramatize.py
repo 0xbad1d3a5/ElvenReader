@@ -26,7 +26,7 @@ import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
-from aiohttp import ClientConnectionError, web
+from aiohttp import ClientConnectionError, ClientTimeout, web
 
 from . import delivery as delivery_tags
 from . import sounds as sound_marks
@@ -1672,12 +1672,13 @@ class LocalLlm:
         return parsed
 
 
-REMOTE_BUSY_WAITS = 120  # tries while the analysis server is at its request limit (about an hour in all)
-REMOTE_BUSY_DELAY_S = 2.0  # the first wait; each one longer, up to 30 s
+REMOTE_BUSY_DELAY_S = 2.0  # waits while the analysis server is at its request limit: each one longer, up to 30 s
 # While the analysis server can't be reached or its proxy answers 502/503/504 (the tunnel to it dropped, llama-swap
-# restarting or swapping models), the request keeps trying this long: the host's tunnel watchdog runs every 5 minutes.
-REMOTE_DOWN_WAIT_S = 600.0
-REMOTE_DOWN_DELAY_S = 5.0  # the first wait; longer the longer it's down, up to 30 s
+# restarting or swapping models), the request keeps trying: the first wait, then longer the longer it's down, up to 30 s.
+REMOTE_DOWN_DELAY_S = 5.0
+# A request never times out: the server is shared, and its model can wait a long time for a turn on its GPUs. Only
+# connecting does (then it's tried again like the other ways it can be down).
+REMOTE_TIMEOUT = ClientTimeout(total=None, sock_connect=30)
 
 
 class RemoteLlm:
@@ -1687,7 +1688,8 @@ class RemoteLlm:
     The same requests as the local llama-server (json_schema, logprobs, thinking on or off), except: vLLM's grammar
     and its speculative decoding don't go together (every schema-constrained request came back HTTP 500), so after
     one such answer the schema is written into the prompt instead, and the JSON taken from the answer. When the
-    server is at its request limit (HTTP 429, shared with everyone using it) the request waits and tries again."""
+    server is at its request limit (HTTP 429, shared with everyone using it), can't be reached, or answers 502/503/504,
+    the request waits and tries again, as long as it takes: an analysis is never given up on for the server."""
 
     def __init__(self, cfg):
         self.cfg = cfg
@@ -1713,8 +1715,6 @@ class RemoteLlm:
                 nonlocal down_since
                 now = time.monotonic()
                 down_since = down_since or now
-                if now - down_since > REMOTE_DOWN_WAIT_S:
-                    raise LlmError(why)
                 logger.warning("%s; trying again", why)
                 await asyncio.sleep(min(30.0, REMOTE_DOWN_DELAY_S + (now - down_since) / 4))
 
@@ -1737,20 +1737,18 @@ class RemoteLlm:
                 if logprobs:
                     body.update(logprobs=True, top_logprobs=logprobs)
                 try:
-                    # Long: the first request waits while the server loads the model.
-                    async with session.post(f"{self.url}/chat/completions", json=body, timeout=1800) as r:
+                    # However long it takes: the server may be loading the model, or waiting for its GPUs to be free.
+                    async with session.post(f"{self.url}/chat/completions", json=body, timeout=REMOTE_TIMEOUT) as r:
                         data = await r.json(content_type=None)
                         status = r.status
-                except asyncio.TimeoutError as exc:
-                    raise LlmError("The analysis server timed out") from exc
-                except (OSError, ClientConnectionError) as exc:
-                    await down(f"The analysis server can't be reached ({self.url}): {exc}")
+                except (asyncio.TimeoutError, OSError, ClientConnectionError) as exc:
+                    await down(f"The analysis server can't be reached ({self.url}): {exc or type(exc).__name__}")
                     continue
                 if status in (502, 503, 504):
                     await down(f"Analysis server HTTP {status}: {str(data)[:300]}")
                     continue
                 down_since = None
-                if status == 429 and busy_waits < REMOTE_BUSY_WAITS:
+                if status == 429:
                     # Its request limit is shared with everyone else using the server: wait for a free slot.
                     busy_waits += 1
                     await asyncio.sleep(min(30.0, REMOTE_BUSY_DELAY_S * busy_waits))
