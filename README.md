@@ -476,7 +476,7 @@ The server parses the EPUB, keeps a copy with its cover and pictures, and starts
 
 The library shows progress, with the books of a series grouped under its name in volume order, on one
 row: **‹ ›** (or a swipe on a phone) scroll through the rest. A series opens scrolled to the book you
-read last, and keeps where you scrolled it while the page is open. At the top, **Recently Read** is a
+read last, and keeps where you scrolled it while the page is open. At the top, **Continue Reading** is a
 row of the last 10 books you opened (from any series), the most recent first; opening a book saves your
 place in it, which puts it first. A phone shows three books to a row
 (two on a very narrow screen), in a compact card: just the title and where you are in it.

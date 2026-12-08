@@ -507,7 +507,7 @@ function speechUrl(r) {
 const PALETTE = ["#e6194b","#3cb44b","#4f7cff","#f58231","#b05ce6","#2bb5d8","#f032e6","#c08a3e","#3fae9f","#a8a820","#9b8cff","#5aa0ff","#a9a9a9","#7fb800","#d6608a","#d98c3a","#2fae6a","#8a5cf6","#e0605a","#c9a500"];
 const LANGS = { en:"English", de:"German", fr:"French", es:"Spanish", it:"Italian", pt:"Portuguese", ja:"Japanese", zh:"Chinese", ko:"Korean", ru:"Russian", nl:"Dutch", pl:"Polish" };
 const BUSY = ["queued", "running", "casting"];
-const RECENT_MAX = 10;  // books in the library's "Recently Read"
+const RECENT_MAX = 10;  // books in the library's "Continue Reading"
 const UNSURE = 0.6;  // speaker labels the analysis was less sure of than this are marked
 // A sentence ends in the narration between two quotations (not after a title: "Mr."); dramatize._SENTENCE_BREAK.
 const SENTENCE_BREAK = /(?<!\b(?:Mr|Mrs|Ms|Dr|St|Mt|Jr|Sr|Lt|Prof|Capt|Sgt|Gen|Col))[.!?\u2026]["'\u201d\u2019)]*\s+["'\u201c\u2018(]*[A-Z]/;
@@ -1213,14 +1213,14 @@ async function libraryView() {
     if (ME.owner) {
       grid.replaceChildren(...(books.length ? [] : [h("p", { class: "muted" },
         "No books yet. Use \u201c+ Add book\u201d to upload an EPUB; it is analysed and cast automatically.")]));
-      recentlyRead(grid, books);
+      continueReading(grid, books);
       fill(grid, books);
     } else {
       // Everyone else: the books they added (theirs to change), then everyone else's, read-only and folded.
       const mine = books.filter(b => b.can_edit), site = books.filter(b => !b.can_edit);
       for (const l of ["#seriesLink", "#pronLink"]) $(l).style.display = mine.length ? "" : "none";  // their books' only
       grid.replaceChildren();
-      recentlyRead(grid, books);
+      continueReading(grid, books);
       grid.append(h("h2", { class: "libhead" }, "Your library",
         mine.length ? h("span", { class: "small muted" }, `${mine.length} book${mine.length === 1 ? "" : "s"}`) : null));
       if (!mine.length) grid.append(h("p", { class: "muted libnote" }, "Nothing here yet. Use \u201c+ Add book\u201d to upload an EPUB: " +
@@ -1238,15 +1238,15 @@ async function libraryView() {
       }
     }
   }
-  /* "Recently Read": the books this user opened last (their bookmarks), the most recent first, at most RECENT_MAX,
+  /* "Continue Reading": the books this user opened last (their bookmarks), the most recent first, at most RECENT_MAX,
      on one row like a series (any series; each card says which). */
-  function recentlyRead(grid, books) {
+  function continueReading(grid, books) {
     const when = (b) => { const u = b.bookmark && b.bookmark.updated; return typeof u === "number" ? u : Date.parse(u) / 1000 || 0; };
     const recent = books.filter(b => when(b) > 0).sort((a, b) => when(b) - when(a)).slice(0, RECENT_MAX);
     if (!recent.length) return;
-    grid.append(h("h2", { class: "serieshead" }, "Recently Read"));
+    grid.append(h("h2", { class: "serieshead" }, "Continue Reading"));
     const paint = coverSheet(recent, 240);
-    grid.append(carousel({ head: "Recently Read", key: "recent", books: recent, start: 0 },
+    grid.append(carousel({ head: "Continue Reading", key: "recent", books: recent, start: 0 },
       (b) => card(b, true, paint, b.can_edit === false)));
   }
   /* Books into a grid: series with several books get a heading (volumes in order); the rest follow under "Other
@@ -2569,7 +2569,7 @@ async function bookView(id) {
   const resume = fromHash == null && mark.chapter != null && mark.chapter < st.book.chapters.length ? mark : null;
   st.chapter = fromHash != null ? Number(fromHash) : resume ? resume.chapter : Math.max(0, first);
   const bookmarkAt = { last: resume ? `${resume.chapter}:${resume.paragraph}` : null, pending: null, timer: null };
-  // Opening the book is reading it now (the library's "Recently Read" goes by the bookmark's time): the place it has
+  // Opening the book is reading it now (the library's "Continue Reading" goes by the bookmark's time): the place it has
   // is saved again (a link to a chapter doesn't move it), or the start of the chapter shown for a book not read yet.
   const known = mark.chapter != null && mark.chapter < st.book.chapters.length;
   bookmarkAt.pending = known ? { chapter: mark.chapter, paragraph: mark.paragraph || 0 } : { chapter: st.chapter, paragraph: 0 };
