@@ -56,6 +56,26 @@
   .grid .libsec > summary { cursor:pointer; font-size:19px; font-weight:700; }
   .grid .libsec > summary .small { font-weight:400; margin-left:8px; }
   .grid .libsec > .grid { padding:14px 0 0; }
+  /* A series with several books: one row of covers. Translucent ‹ › on the covers' edges show there are more (and scroll there,
+     as does a swipe); each fades away when there's nothing more that way. */
+  .carousel { grid-column:1/-1; position:relative; min-width:0; }
+  .carousel .ctrack { display:grid; grid-auto-flow:column; gap:18px; overflow-x:auto;
+    grid-auto-columns:calc((100% - (var(--cols, 4) - 1) * 18px) / var(--cols, 4));
+    scroll-snap-type:x mandatory; scroll-behavior:smooth; overscroll-behavior-x:contain; scrollbar-width:none; }
+  .carousel .ctrack::-webkit-scrollbar { display:none; }
+  .carousel .ctrack > .book { scroll-snap-align:start; }
+  .carousel .cnav { position:absolute; top:0; z-index:2; height:var(--coverh, 50%); width:64px; margin:0; padding:0 8px; border:0;
+    box-shadow:none; color:#fff; cursor:pointer; display:flex; align-items:center; transition:opacity .25s;
+    background:linear-gradient(to right, #000a, #0000); border-radius:10px 0 0 0; justify-content:flex-start; }
+  .carousel .cnav.next { left:auto; right:0; background:linear-gradient(to left, #000a, #0000); border-radius:0 10px 0 0;
+    justify-content:flex-end; }
+  .carousel .cnav.prev { left:0; }
+  .carousel .cnav span { width:38px; height:38px; flex:none; border-radius:50%; display:flex; align-items:center; justify-content:center;
+    font-size:28px; line-height:1; padding-bottom:3px; background:#0006; border:1px solid #fff6; backdrop-filter:blur(3px);
+    transition:background .15s, transform .15s; }
+  .carousel .cnav:hover span { background:#000a; transform:scale(1.08); }
+  .carousel .cnav:focus-visible span { outline:2px solid var(--accent, #7aa2ff); }
+  .carousel .cnav.off { opacity:0; pointer-events:none; }
   .seriessel { max-width:18em; font-size:12.5px; padding:2px 4px; } dialog .seriessel { max-width:none; width:100%; }
   .selbtn { position:fixed; z-index:30; font-size:12.5px; box-shadow:0 2px 8px #0003; }
   .updatebar { position:fixed; top:10px; left:50%; transform:translateX(-50%); z-index:60; background:var(--accent); color:#fff;
@@ -1126,6 +1146,7 @@ async function libraryView() {
     h("div", { class: "grid", id: "grid" }, h("p", { class: "muted" }, "Loading\u2026")));
   let timer = null;
   let siteOpen = false;  // the Site library starts folded; it stays as you leave it while the page is open
+  const carouselPos = new Map();  // each series row's scroll position, kept across refreshes
   async function refresh() {
     const { books } = await get("/api/books");
     const waiting = books.filter(b => b.status === "queued" || b.status === "running").length;
@@ -1177,8 +1198,56 @@ async function libraryView() {
       if (sec.head) grid.append(h("h2", { class: "serieshead" }, sec.head,
         sec.count ? h("span", { class: "small muted" }, `${sec.count} books`) : null));
       const paint = coverSheet(sec.books, 240);
-      for (const b of sec.books) grid.append(card(b, !sec.count, paint, site));
+      if (sec.count) grid.append(carousel(sec, (b) => card(b, false, paint, site), site));
+      else for (const b of sec.books) grid.append(card(b, !sec.count, paint, site));
     }
+  }
+  /* One row of a series' covers (volumes in order), scrolled with ‹ › or a swipe. It opens at the book this user
+     read last (their bookmark), and keeps where it was scrolled to when the library refreshes. */
+  function carousel(sec, makeCard, site) {
+    const key = (site ? "site:" : "") + (sec.head || "").toLowerCase();
+    const cards = sec.books.map(makeCard);
+    const track = h("div", { class: "ctrack" }, ...cards);
+    const nav = (cls, label, glyph) => h("button", { class: "cnav " + cls, type: "button", title: label, "aria-label": label },
+      h("span", {}, glyph));
+    const prev = nav("prev off", "Previous books", "\u2039");
+    const next = nav("next off", "More books", "\u203A");
+    const box = h("div", { class: "carousel" }, track, prev, next);
+    const step = () => {
+      const c = cards[0];
+      return c ? Math.max(c.offsetWidth + 18, Math.floor(track.clientWidth / (c.offsetWidth + 18)) * (c.offsetWidth + 18)) : track.clientWidth;
+    };
+    prev.onclick = () => track.scrollBy({ left: -step() });
+    next.onclick = () => track.scrollBy({ left: step() });
+    const update = () => {
+      const max = track.scrollWidth - track.clientWidth;
+      prev.classList.toggle("off", track.scrollLeft <= 2);
+      next.classList.toggle("off", track.scrollLeft >= max - 2);
+      const cover = cards[0] && cards[0].querySelector(".cover");
+      if (cover && cover.offsetHeight) box.style.setProperty("--coverh", cover.offsetHeight + 1 + "px");
+    };
+    // As many covers as the library grid would show in a row (cards at least 190 px wide, 18 px apart).
+    let placed = false;
+    const fit = () => {
+      if (!track.clientWidth) return;  // folded away (the Site library): placed when first shown
+      track.style.setProperty("--cols", Math.max(1, Math.floor((track.clientWidth + 18) / (190 + 18))));
+      if (!placed) { placed = true; place(); }
+      update();
+    };
+    track.addEventListener("scroll", () => { if (placed) carouselPos.set(key, track.scrollLeft); update(); }, { passive: true });
+    new ResizeObserver(fit).observe(track);
+    const place = () => {
+      track.style.scrollBehavior = "auto";  // jump there, no slide, when the library opens
+      if (carouselPos.has(key)) track.scrollLeft = carouselPos.get(key);
+      else {
+        const when = (b) => { const u = b.bookmark && b.bookmark.updated; return typeof u === "number" ? u : Date.parse(u) || 0; };
+        let last = -1, best = 0;
+        sec.books.forEach((b, i) => { if (when(b) > best) { best = when(b); last = i; } });
+        if (last > 0) track.scrollLeft = cards[last].offsetLeft - cards[0].offsetLeft;
+      }
+      track.style.scrollBehavior = "";
+    };
+    return box;
   }
   function card(b, showSeries, paint, site) {
     const cover = h("div", { class: "cover" }, b.title);

@@ -455,7 +455,9 @@ The server parses the EPUB, keeps a copy with its cover and pictures, and starts
 2. **Tiers:** the cast is sorted into main, supporting and extras.
 3. **Voices:** the cast's voices are created (untick *Create the cast's voices* to skip this).
 
-The library shows progress, with the books of a series grouped under its name in volume order.
+The library shows progress, with the books of a series grouped under its name in volume order, on one
+row: **‹ ›** (or a swipe on a phone) scroll through the rest. A series opens scrolled to the book you
+read last, and keeps where you scrolled it while the page is open.
 **Re-analyse…** on a book's **Book settings** page starts its analysis again from scratch; your
 corrections, cast and voices are kept. Adding a book that is already in the library keeps its analysis.
 
