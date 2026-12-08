@@ -29,10 +29,13 @@ Cloudflare, which serves `books.example.com` over HTTPS with its own certificate
   links page (`/`) and no adding books by path (`app.is_local`).
 
 **Setup:**
-1. In Zero Trust → Networks → Tunnels, create a tunnel (Cloudflared) named `elvenreader`. Save the `eyJ...`
-   token from its install command to `E:\Hyper-V\ElvenReader-Pilot\cloudflared-token.txt`.
-2. Add a public hostname: `books` / `example.com`, service HTTP, `localhost:3950`.
-3. On example.com → SSL/TLS → Edge Certificates, turn Always Use HTTPS on and set the minimum TLS to 1.2.
+1. In the Cloudflare dashboard, go to **Networking → Tunnels** (Ctrl K, "Tunnels"). Create a tunnel (Cloudflared)
+   named `ElvenReader`. Save the `eyJ...` token from its install command (the whole command is fine) to
+   `E:\Hyper-V\ElvenReader-Pilot\cloudflared-token.txt`. Don't run the command on the host.
+2. On the tunnel, go to **Routes → Add route → Published application**: `books` / `example.com`, service
+   `http://localhost:3950`. This creates the `books` CNAME in DNS; don't add a DNS record by hand (a record
+   without the route only gives errors).
+3. On **example.com → SSL/TLS → Edge Certificates**, turn Always Use HTTPS on and set the minimum TLS to 1.2.
 4. Run `.\install-cloudflared.ps1 -PublicUrl https://books.example.com` elevated. It:
    - installs Cloudflare's signed MSI in the VM;
    - runs `cloudflared service install <token>` (a boot service that restarts itself if it fails);
