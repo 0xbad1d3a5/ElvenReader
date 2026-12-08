@@ -1031,8 +1031,8 @@ so it stays off (`0`). Correcting the Nick lines in the viewer remains the relia
 **Where books are analysed** (Settings → *Book analysis*, `llm_backend`): `"local"` (default) runs
 `llm_model` on this PC as below; `"remote"` sends every analysis request to an OpenAI-compatible
 server, `llm_remote_model` at `llm_remote_url` (named `llm_remote_label` in Settings), here
-llama-swap on the inference PC (`http://10.8.0.4:9292/v1`, `qwen38-flash-next-uncensored-pp2`,
-2× CMP 170HX). The requests are the same (JSON schema, logprobs, thinking off), but nothing waits
+llama-swap-queue on the inference PC (`http://10.8.0.4:7777/v1`, `qwen38-flash-next-uncensored-pp2`,
+2× CMP 170HX; sends `X-Queue-Owner` from `llm_remote_owner`). The requests are the same (JSON schema, logprobs, thinking off), but nothing waits
 for this PC's GPU, so books are analysed while people read; switching to it stops a local LLM
 at once and its step is redone on the server. llama-swap loads the model with the first request
 (about 4 minutes), then answers in about 10 s a passage. Its vLLM fails schema-constrained

@@ -1732,9 +1732,11 @@ class RemoteLlm:
                     body["response_format"] = {"type": "json_schema", "json_schema": {"name": "labels", "schema": schema}}
                 if logprobs:
                     body.update(logprobs=True, top_logprobs=logprobs)
+                headers = {"X-Queue-Owner": self.cfg.llm_remote_owner} if self.cfg.llm_remote_owner else None
                 try:
                     # However long it takes: the server may be loading the model, or waiting for its GPUs to be free.
-                    async with session.post(f"{self.url}/chat/completions", json=body, timeout=REMOTE_TIMEOUT) as r:
+                    async with session.post(f"{self.url}/chat/completions", json=body, headers=headers,
+                                            timeout=REMOTE_TIMEOUT) as r:
                         status = r.status
                         data = await r.json(content_type=None)
                 except (asyncio.TimeoutError, OSError, ClientError) as exc:

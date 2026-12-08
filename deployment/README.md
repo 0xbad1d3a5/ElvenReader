@@ -5,7 +5,7 @@ scripts here. The VM has the books, voices, settings, models and engine environm
 
 ```
 Browser ──> this PC :3950 ── port forward ──> VM 192.168.250.10:3950 (ElvenReader, RTX 5080 via GPU-P)
-VM ──> 192.168.250.1:9292 ── port forward ──> 10.8.0.4:9292 (170HX, through the "170HX" WireGuard tunnel)
+VM ──> 192.168.250.1:7777 ── port forward ──> 10.8.0.4:7777 (170HX llama-swap-queue, through the "170HX" WireGuard tunnel)
 ```
 
 | Script | What it does |
@@ -15,7 +15,7 @@ VM ──> 192.168.250.1:9292 ── port forward ──> 10.8.0.4:9292 (170HX, 
 | `wg-watchdog.ps1`, `install-watchdog.ps1` | Keep the 170HX tunnel up: a SYSTEM task at boot and every 5 minutes restarts or reinstalls it, removing adapters a crash left behind (what took it down on Nov 20, 2026). |
 | `gpu-driver-sync.ps1`, `install-gpu-driver-sync.ps1` | Keep the VM's GPU driver matching the host's: a SYSTEM task at boot and every 30 minutes. After a host NVIDIA driver update it shuts the VM down, copies the new driver package and NVIDIA's libraries into its disk offline, and starts it again (`-DryRun` only reports). Log: `C:\ProgramData\ElvenReaderGpuSync\gpu-driver-sync.log`. |
 | `configure-guest.ps1`, `cloudflared-update.ps1`, `lock-guest-acls.ps1` | Make the VM look after itself: Windows Update installs and restarts at 03:00 only and never installs drivers; cloudflared (which doesn't update itself on Windows) is updated daily at 04:30 to Cloudflare's latest signed release, when there is one. Also: the server account may change only `server\data` and the model caches (`models\hf`, `modelscope`, `torch`, `work`), not the code, its environments, `C:\Tools`, or the folders deploys and updates are staged in (so a compromised server can't plant something an administrator or SYSTEM runs later); and `local_admin` is turned off. Log in the VM: `C:\ProgramData\ElvenReaderMaint\cloudflared-update.log`. |
-| `install-vm-network-acl.ps1` | Keep the VM off the home network: Hyper-V rules on its network adapter (enforced by the host, out of the VM's reach) block all private address ranges both ways, except the site forwarded from the host (TCP 3950) and analysis forwarded to the 170HX (TCP 9292 on the host). The internet stays reachable. `-Remove` takes them off. |
+| `install-vm-network-acl.ps1` | Keep the VM off the home network: Hyper-V rules on its network adapter (enforced by the host, out of the VM's reach) block all private address ranges both ways, except the site forwarded from the host (TCP 3950) and analysis forwarded to the 170HX (TCP 7777 on the host). The internet stays reachable. `-Remove` takes them off. |
 | `install-cloudflared.ps1`, `check-public.ps1` | Put the site on the internet through a Cloudflare Tunnel (below), and check it from outside. |
 
 ## Public access: https://reader.example.com
@@ -67,13 +67,13 @@ leaving 1.75 GB free. Analysing on this PC needs 24 GB (`Set-VMMemory`, with the
 normal CPU priority on the host (`vm-priority.ps1`), so a game or anything else busy on the PC goes first.
 Hyper-V's own weights and caps (`Set-VMProcessor`) do nothing here: client Windows uses the root scheduler, where
 Windows runs the VM's processors as threads of its `vmmem` process. Network: an internal switch `ElvenReader-NAT` (host 192.168.250.1, VM 192.168.250.10, NAT
-192.168.250.0/24). The host forwards `0.0.0.0:3950` to the VM and `192.168.250.1:9292` to the 170HX
+192.168.250.0/24). The host forwards `0.0.0.0:3950` to the VM and `192.168.250.1:7777` to the 170HX
 (`netsh interface portproxy show v4tov4`); a host firewall rule lets only the VM reach that port.
 
 **Inside the VM**: code in `C:\ElvenReader`, data in `C:\ElvenReader\server\data`, models in `C:\ElvenReader\models`,
 uv and its Pythons in `C:\Tools\uv`, ffmpeg in `C:\Tools\ffmpeg` (both on the machine PATH). The server runs as the
 standard user `elvenreader` from the scheduled task "ElvenReader server" at startup: nobody signs in. Its
-`llm_remote_url` is `http://192.168.250.1:9292/v1`.
+`llm_remote_url` is `http://192.168.250.1:7777/v1`.
 
 **Credentials**: `guest-credential.xml` (the VM's admin, `eradmin`) and `service-credential.xml` (`elvenreader`)
 in `E:\Hyper-V\ElvenReader`, encrypted for the host user who made them (DPAPI). Never in the repo.
@@ -101,9 +101,9 @@ changing `server\engine-locks\`, run `setup-engines.ps1` in the VM.
 |---|---|
 | Hyper-V VM `ElvenReader` | `E:\Hyper-V\ElvenReader`; starts and stops with the PC; GPU partition of the RTX 5080 |
 | Switch `ElvenReader-NAT` + NetNat | Internal network 192.168.250.0/24 (host .1, VM .10) |
-| Port forwards (`iphlpsvc`) | `0.0.0.0:3950` → VM :3950 (the home network); `192.168.250.1:9292` → 10.8.0.4:9292 (170HX) |
-| Firewall rules | "ElvenReader server (TCP 3950)" inbound; "ElvenReader VM to 170HX" (only the VM may reach :9292) |
-| VM network rules | Hyper-V extended ACLs on the VM's adapter: no private addresses either way except TCP 3950 in and 9292 out to the host (`install-vm-network-acl.ps1`) |
+| Port forwards (`iphlpsvc`) | `0.0.0.0:3950` → VM :3950 (the home network); `192.168.250.1:7777` → 10.8.0.4:7777 (170HX `llama-swap-queue`) |
+| Firewall rules | "ElvenReader server (TCP 3950)" inbound; "ElvenReader VM to 170HX" (only the VM may reach :7777) |
+| VM network rules | Hyper-V extended ACLs on the VM's adapter: no private addresses either way except TCP 3950 in and 7777 out to the host (`install-vm-network-acl.ps1`) |
 | WireGuard tunnel `170HX` | Service `WireGuardTunnel$170HX`, to the 170HX at 10.8.0.4 |
 | Task "WireGuard 170HX watchdog" | SYSTEM, boot + every 5 min; `C:\Program Files\WireGuardWatchdog`; log `C:\ProgramData\WireGuardWatchdog` |
 | Task "ElvenReader GPU driver sync" | SYSTEM, boot + every 30 min; `C:\Program Files\ElvenReaderGpuSync`; log `C:\ProgramData\ElvenReaderGpuSync`; last synced driver in `E:\Hyper-V\ElvenReader\gpu-driver.txt` |
@@ -131,7 +131,7 @@ changing `server\engine-locks\`, run `setup-engines.ps1` in the VM.
 |---|---|
 | Cloudflare: tunnel `ElvenReader` | Route `reader.example.com` → `http://localhost:3950`; created its DNS CNAME |
 | Cloudflare: example.com | Always Use HTTPS, minimum TLS 1.2, edge certificate renewed by Cloudflare. Web Analytics injects a beacon that the page blocks (turning it off in the dashboard stops the injection) |
-| The 170HX | llama-swap at 10.8.0.4:9292 serving the analysis model (`llm_remote_model`); shared with other jobs, so analysis waits while they hold its GPUs |
+| The 170HX | `llama-swap-queue` at 10.8.0.4:7777 fronting llama-swap (:9292) for the analysis model (`llm_remote_model`); queues requests by model and honours calendar reservations and maintenance blocks |
 | GitHub | `0xbad1d3a5/ElvenReader` (public: no secrets or tokens in the repo) |
 
 **Secrets (where, never in the repo):** the admin token is `token` in the VM's `server\data\config.json`; users'

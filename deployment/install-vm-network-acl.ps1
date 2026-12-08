@@ -1,7 +1,7 @@
 # Keeps the VM off the home network: rules on its Hyper-V network adapter (enforced by the host's virtual switch,
 # so nothing inside the VM can change them) block every private address range both ways, except the two things the
 # VM needs from the host: the host forwarding the site to it (TCP 3950 from the host) and the host forwarding analysis
-# to the 170HX (TCP 9292 on the host). The internet stays reachable (Cloudflare, updates, models). Run elevated on the
+# to the 170HX (TCP 7777 on the host). The internet stays reachable (Cloudflare, updates, models). Run elevated on the
 # host; safe to run again (the rules are replaced). Without them, the VM reaches the router, the PC's shares and
 # Remote Desktop, other devices at home and everything behind the PC's VPNs.
 #   .\install-vm-network-acl.ps1
@@ -10,7 +10,7 @@ param(
     [string]$VMName = "ElvenReader",
     [string]$HostIp = "192.168.250.1",  # the host on the VM's internal switch
     [int]$SitePort = 3950,
-    [int]$AnalysisPort = 9292,
+    [int]$AnalysisPort = 7777,
     [switch]$Remove
 )
 $ErrorActionPreference = "Stop"

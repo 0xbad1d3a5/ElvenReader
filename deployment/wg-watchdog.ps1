@@ -3,7 +3,7 @@
 # can be left behind and the tunnel then fails to start ("The object already exists"): orphaned WireGuard adapters
 # are removed and the tunnel installed again. Log: C:\ProgramData\WireGuardWatchdog\watchdog.log.
 $Tunnel  = "170HX"
-$Probe   = @{ Host = "10.8.0.4"; Port = 9292 }      # the 170HX's llama-swap
+$Probe   = @{ Host = "10.8.0.4"; Port = 7777 }      # the 170HX's llama-swap-queue
 $Wg      = "C:\Program Files\WireGuard\wireguard.exe"
 $Config  = "C:\Program Files\WireGuard\Data\Configurations\$Tunnel.conf.dpapi"
 $Service = "WireGuardTunnel`$$Tunnel"

@@ -205,11 +205,12 @@ async def test_books_can_be_analysed_on_an_inference_server(aiohttp_client, aioh
     from aiohttp import web
 
     monkeypatch.setattr(dz, "REMOTE_RETRY_FIRST_S", 0.01)
-    seen, busy, unavailable, broken = [], [2], [1], [b"", b'{"choices": [{"mess']
+    seen, owners, busy, unavailable, broken = [], [], [2], [1], [b"", b'{"choices": [{"mess']
 
     async def chat(request):
         body = await request.json()
         seen.append(body)
+        owners.append(request.headers.get("X-Queue-Owner"))
         if unavailable[0]:
             unavailable[0] -= 1
             return web.json_response({"error": "upstream restarting"}, status=503)
@@ -236,11 +237,13 @@ async def test_books_can_be_analysed_on_an_inference_server(aiohttp_client, aioh
     remote = web.Application()
     remote.router.add_post("/v1/chat/completions", chat)
     server = await aiohttp_server(remote)
-    cfg = make_cfg(tmp_path, llm_backend="remote", llm_remote_url=str(server.make_url("/v1")), llm_remote_model="qwen-x")
+    cfg = make_cfg(tmp_path, llm_backend="remote", llm_remote_url=str(server.make_url("/v1")),
+                   llm_remote_model="qwen-x", llm_remote_owner="reader-1")
     c = await aiohttp_client(make_app(cfg, specs=SPECS))
     await c.post("/api/books/book1", json={**book_payload(), "analyze": True}, headers=AUTH)
     s = await wait_done(c)
     assert s["status"] == "done", s
+    assert owners and all(o == "reader-1" for o in owners)
     assert s["lines"]["c0p1q0"]["speaker"] == "alice" and s["lines"]["c0p2q11"]["speaker"] == "tom"
     assert all(b.get("response_format") for b in seen[:4]) and not any("response_format" in b for b in seen[4:])
     label = next(b for b in seen[1:] if "quotes" in b["messages"][0]["content"])
