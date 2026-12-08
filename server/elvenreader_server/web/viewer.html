@@ -226,6 +226,7 @@
   header .hicon .left { font-size:12px; font-weight:600; margin-left:2px; font-variant-numeric:tabular-nums; }
   .iconbtn { border:0; background:none; padding:2px 5px; color:var(--muted); line-height:1; border-radius:5px; flex:none; }
   .iconbtn:hover { color:var(--accent); background:var(--line); }
+  .iconbtn svg { display:block; } .iconbtn.del:hover { color:#e5534b; }
   .casthead { display:flex; align-items:center; gap:6px; margin:16px 0 6px; } .casthead h3 { margin:0; flex:1; }
   #castSearch { width:100%; margin-bottom:4px; }
   details.tier > summary { cursor:pointer; font-size:12.5px; font-weight:600; color:var(--muted); margin:10px 0 2px; list-style-position:inside; }
@@ -826,11 +827,17 @@ async function seriesView() {
             ` \u00b7 added by ${v.added_by.join(", ")}`) : null,
           ME.owner || mine.has(v.id) ? h("button", { class: "iconbtn", title: "Rename the book (the title sets its place in the series)",
             onclick: async () => { if (await renameBook(v.id, v.title)) render(); } }, "\u270E") : null,
-          ME.owner || mine.has(v.id) ? h("button", { class: "iconbtn", title: "Delete the book",
-            onclick: () => deleteBook(v).then(done => done && render()) }, "\uD83D\uDDD1") : null))) : null));
+          ME.owner || mine.has(v.id) ? trashButton("Delete the book", () => deleteBook(v).then(done => done && render())) : null))) : null));
     }
   }
   // Someone else added it too: it only leaves your library. Otherwise (and for the admin) it's gone for everyone.
+  function trashButton(title, onclick) {
+    const b = h("button", { class: "iconbtn del", title, "aria-label": title, onclick });
+    b.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" ' +
+      'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 ' +
+      '2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>';
+    return b;
+  }
   async function deleteBook(v) {
     const shared = !ME.owner && (v.added_by || []).length > 1;
     if (!confirm(shared ? `Remove \u201c${v.title}\u201d from your library? ${v.added_by.filter(n => n !== ME.name).join(", ")} keep it.`
