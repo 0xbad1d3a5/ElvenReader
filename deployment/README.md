@@ -13,6 +13,44 @@ VM ──> 192.168.250.1:9292 ── port forward ──> 10.8.0.4:9292 (170HX, 
 | `deploy.ps1` | Copies this working tree's code (no `.git`, `deployment\`, data or models) into `C:\ElvenReader` in the VM, updates the server's environment and restarts it. Run elevated. |
 | `build-vm.ps1` | How the VM was made: Windows 11 Pro applied from the official ISO onto a VHDX, the host's NVIDIA driver copied in for GPU-P, an unattended local account, Gen 2 + Secure Boot + vTPM, a GPU partition. Edit the paths and `$NvDir` (the driver folder under `DriverStore\FileRepository`) first. |
 | `wg-watchdog.ps1`, `install-watchdog.ps1` | Keep the 170HX tunnel up: a SYSTEM task at boot and every 5 minutes restarts or reinstalls it, removing adapters a crash left behind (what took it down on Nov 20, 2026). |
+| `install-cloudflared.ps1`, `check-public.ps1` | Put the site on the internet through a Cloudflare Tunnel (below), and check it from outside. |
+
+## Public access: https://books.example.com
+
+A Cloudflare Tunnel: `cloudflared` runs in the VM as a Windows service and keeps an outbound connection to
+Cloudflare, which serves `books.example.com` over HTTPS with its own certificate and passes requests to
+`http://localhost:3950` in the VM.
+- **No dynamic DNS and no router port forwarding.** The DNS record is a CNAME to the tunnel
+  (`<id>.cfargotunnel.com`), not to this home's IP. When the ISP changes the IP, the tunnel reconnects from the
+  new one; nothing in DNS changes.
+- **Nothing at home listens on the internet,** and the home IP isn't published.
+- **The proxy headers matter:** requests through the tunnel carry `CF-Connecting-IP` / `X-Forwarded-For`, so the
+  server treats them as remote even though they arrive on the VM's loopback. They get no embedded admin token, no
+  links page (`/`) and no adding books by path (`app.is_local`).
+
+**Setup:**
+1. In Zero Trust → Networks → Tunnels, create a tunnel (Cloudflared) named `elvenreader`. Save the `eyJ...`
+   token from its install command to `E:\Hyper-V\ElvenReader-Pilot\cloudflared-token.txt`.
+2. Add a public hostname: `books` / `example.com`, service HTTP, `localhost:3950`.
+3. On example.com → SSL/TLS → Edge Certificates, turn Always Use HTTPS on and set the minimum TLS to 1.2.
+4. Run `.\install-cloudflared.ps1 -PublicUrl https://books.example.com` elevated. It:
+   - installs Cloudflare's signed MSI in the VM;
+   - runs `cloudflared service install <token>` (a boot service that restarts itself if it fails);
+   - adds the URL to `extra_urls` (links and QR codes);
+   - restarts the server and deletes the token file.
+5. Run `.\check-public.ps1 -PublicUrl https://books.example.com -Token <a user token>`. It checks: a valid
+   certificate, HTTP redirected to HTTPS, no token in the page, `/` is 404, the API refuses requests without a
+   token, speech comes back as Opus, and Cloudflare doesn't cache it.
+
+**Turn it off:** `Stop-Service cloudflared` in the VM (and `Set-Service cloudflared -StartupType Disabled`),
+or delete the public hostname in the dashboard.
+
+**New token:** in the dashboard, refresh the tunnel's token, then run step 4 again.
+
+**Limits:**
+- Cloudflare returns 524 for an answer that takes over 100 s; a line waiting behind a cold model load can hit
+  this, and the reader asks again.
+- Uploads are limited by the server's 20 MB (Cloudflare Free allows 100 MB).
 
 **The VM** (`ElvenReader-Pilot`): 12 vCPU, 24 GB, 200 GB on `E:\Hyper-V\ElvenReader-Pilot`, starts and stops with
 the PC. Network: an internal switch `ElvenReader-NAT` (host 192.168.250.1, VM 192.168.250.10, NAT
