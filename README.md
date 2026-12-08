@@ -1038,7 +1038,13 @@ at once and its step is redone on the server. llama-swap loads the model with th
 (about 4 minutes), then answers in about 10 s a passage. Its vLLM fails schema-constrained
 requests with speculative decoding (HTTP 500), so after the first such answer the schema goes into
 the prompt and the JSON is taken from the reply. On our benchmark it labelled 338 of 345 gold
-quotations against 317 for the local Qwen3.5-35B.
+quotations against 317 for the local Qwen3.5-35B. The server is shared, so a request never times
+out, and nothing it does fails an analysis. When it is down, busy (429), swapping models (502–504)
+or drops the connection mid-answer, the request is asked again after 10 s, each wait twice as long
+up to 15 minutes, then every 15 minutes. Any other failure, from the server or the model,
+restarts the analysis with the same backoff, from the passage where it stopped. While it waits,
+the book shows the reason and still counts as running. Books that failed under older versions go
+back into the queue at the next start.
 
 **How analysis shares the GPU** (Settings → *Book analysis*, `llm_mode`; analysing on this PC). `"adaptive"` (default)
 follows what the site is used for:

@@ -205,7 +205,7 @@ async def test_books_can_be_analysed_on_an_inference_server(aiohttp_client, aioh
     from aiohttp import web
 
     monkeypatch.setattr(dz, "REMOTE_RETRY_FIRST_S", 0.01)
-    seen, busy, unavailable = [], [2], [1]
+    seen, busy, unavailable, broken = [], [2], [1], [b"", b'{"choices": [{"mess']
 
     async def chat(request):
         body = await request.json()
@@ -218,6 +218,8 @@ async def test_books_can_be_analysed_on_an_inference_server(aiohttp_client, aioh
             return web.json_response({"error": {"message": "Too many requests", "code": "concurrency_limit"}}, status=429)
         if "response_format" in body:
             return web.json_response({"error": {"message": "Internal server error"}}, status=500)
+        if broken:  # the connection dropped mid-answer: empty, or cut off
+            return web.Response(body=broken.pop(0), content_type="application/json")
         schema = json.loads(body["messages"][0]["content"].rsplit("\n", 1)[1])
         props = schema["properties"]
         if "quotes" in props:
@@ -249,15 +251,30 @@ async def test_books_can_be_analysed_on_an_inference_server(aiohttp_client, aioh
     assert c.server.app[dz.DRAMA_STORE_KEY].script("book1")["model"] == "qwen-x"
 
 
-async def test_analysis_error_is_reported(aiohttp_client, tmp_path, monkeypatch):
-    async def broken(self, *a, **k):
-        raise dz.LlmError("No local LLM configured")
+async def test_a_failed_analysis_is_tried_again_until_it_is_done(aiohttp_client, tmp_path, monkeypatch):
+    """Nothing fails an analysis for good: it waits (backing off) and goes on where it stopped."""
+    monkeypatch.setattr(dz, "REMOTE_RETRY_FIRST_S", 0.3)
+    fails, waiting = [2], []
 
-    monkeypatch.setattr(dz.LocalLlm, "complete", broken)
+    async def flaky(self, session, system, user, schema, *a, **k):
+        if fails[0]:
+            fails[0] -= 1
+            raise dz.LlmError("No local LLM configured")
+        return {**{key: [] for key in schema["properties"]}, "_usage": {}}
+
+    monkeypatch.setattr(dz.LocalLlm, "complete", flaky)
     c = await aiohttp_client(make_app(make_cfg(tmp_path), specs=SPECS))
     await c.post("/api/books/book1", json={**book_payload(), "analyze": True}, headers=AUTH)
-    s = await wait_done(c)
-    assert s["status"] == "error" and "No local LLM" in s["detail"]
+    for _ in range(100):
+        s = await (await c.get("/api/books/book1/script", headers=AUTH)).json()
+        assert s["status"] != "error", s
+        if "trying again" in s["detail"]:
+            waiting.append(s)
+        if s["status"] == "done":
+            break
+        await asyncio.sleep(0.05)
+    assert s["status"] == "done", s
+    assert waiting and waiting[0]["status"] == "running" and "No local LLM" in waiting[0]["detail"]
 
 
 async def test_book_list_text_cover_and_viewer(drama_client):

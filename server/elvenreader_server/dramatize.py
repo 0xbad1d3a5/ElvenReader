@@ -26,7 +26,7 @@ import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
-from aiohttp import ClientConnectionError, ClientTimeout, web
+from aiohttp import ClientConnectionError, ClientError, ClientTimeout, web
 
 from . import delivery as delivery_tags
 from . import sounds as sound_marks
@@ -1672,9 +1672,10 @@ class LocalLlm:
         return parsed
 
 
-# Waits before asking the analysis server again, while it's at its request limit (429), can't be reached, or answers
-# 502/503/504 (the tunnel to it dropped, llama-swap restarting or swapping models): the first after REMOTE_RETRY_FIRST_S,
-# each twice as long, up to REMOTE_RETRY_MAX_S, then that long for as long as it takes.
+# Waits before asking the analysis server again, while it's at its request limit (429), can't be reached, answers
+# 5xx (the tunnel to it dropped, llama-swap restarting or swapping models) or drops the connection mid-answer: the
+# first after REMOTE_RETRY_FIRST_S, each twice as long, up to REMOTE_RETRY_MAX_S, then that long for as long as it
+# takes. Analyzer._attempt waits the same way before starting a failed analysis again.
 REMOTE_RETRY_FIRST_S = 10.0
 REMOTE_RETRY_MAX_S = 900.0
 # A request never times out: the server is shared, and its model can wait a long time for a turn on its GPUs. Only
@@ -1739,24 +1740,28 @@ class RemoteLlm:
                 try:
                     # However long it takes: the server may be loading the model, or waiting for its GPUs to be free.
                     async with session.post(f"{self.url}/chat/completions", json=body, timeout=REMOTE_TIMEOUT) as r:
-                        data = await r.json(content_type=None)
                         status = r.status
-                except (asyncio.TimeoutError, OSError, ClientConnectionError) as exc:
+                        data = await r.json(content_type=None)
+                except (asyncio.TimeoutError, OSError, ClientError) as exc:
                     await wait(f"The analysis server can't be reached ({self.url}): {exc or type(exc).__name__}")
                     continue
-                if status in (502, 503, 504):
-                    await wait(f"Analysis server HTTP {status}: {str(data)[:300]}")
+                except ValueError as exc:  # the answer was cut off (the connection dropped) or isn't JSON
+                    await wait(f"The analysis server's answer was unreadable (HTTP {status}): {exc}")
                     continue
                 if status == 429:  # its request limit is shared with everyone else using the server: wait for a slot
                     await wait("The analysis server is at its request limit")
                     continue
-                if status >= 500 and not in_prompt:
+                if status >= 500 and status not in (502, 503, 504) and not in_prompt:
                     logger.warning("the analysis server refused a JSON-schema request (HTTP %s); the schema goes in "
                                    "the prompt from now on", status)
                     self.schema_in_prompt = True
                     continue
-                if status >= 400 or not isinstance(data, dict) or "choices" not in data:
+                if 400 <= status < 500:  # this request's fault: the analysis tries it again later (Analyzer._attempt)
                     raise LlmError(f"Analysis server HTTP {status}: {str(data)[:300]}")
+                if status >= 500 or not isinstance(data, dict) or not data.get("choices"):
+                    # Down, restarting, swapping models, or an empty answer (the connection dropped mid-reply).
+                    await wait(f"Analysis server HTTP {status}: {str(data)[:300]}")
+                    continue
                 break
             choice = data["choices"][0]
             content = re.sub(r"^\s*```(?:json)?|```\s*$", "", choice["message"].get("content") or "").strip()
@@ -2418,6 +2423,26 @@ class Analyzer:
         earlier = [b for b in self.queue.items if self._is_earlier(b, book_id)]
         return min(earlier, key=lambda b: self._volume(b)[1]) if earlier else book_id
 
+    async def _attempt(self, session, book_id: str) -> None:
+        """Analyse a book until it's done: an analysis is never given up on. Whatever stops it (the analysis server
+        down or answering nonsense, a bug) is logged, and it starts again where it stopped (the passages done are
+        kept) after REMOTE_RETRY_FIRST_S, each wait twice as long up to REMOTE_RETRY_MAX_S. It can be interrupted
+        while it waits, like while it runs."""
+        tries = 0
+        while True:
+            try:
+                return await self.analyse(session, book_id)
+            except Exception as exc:  # noqa: BLE001
+                delay = min(REMOTE_RETRY_MAX_S, REMOTE_RETRY_FIRST_S * 2 ** tries)
+                tries += 1
+                logger.exception("analysis of %s failed; trying again in %.0f s", book_id, delay)
+                async with self.store.lock(book_id):
+                    s = self.store.script(book_id)
+                    s.update(status="running", detail=f"trying again in {delay / 60:.0f} min ({str(exc)[:240]})"
+                             if delay >= 60 else f"trying again in {delay:.0f} s ({str(exc)[:240]})")
+                    self.store.save_script(book_id, s)
+                await asyncio.sleep(delay)
+
     async def _run(self) -> None:
         import aiohttp
 
@@ -2439,7 +2464,7 @@ class Analyzer:
                 self.queue.set_current(book_id)
                 self._interrupt = None
                 try:
-                    self.job = asyncio.ensure_future(self.analyse(session, book_id))
+                    self.job = asyncio.ensure_future(self._attempt(session, book_id))
                     await self.job
                     s = self.store.script(book_id)
                     if s.get("auto_cast") and s.get("status") == "done":  # added from the library: cast it too
@@ -2458,13 +2483,7 @@ class Analyzer:
                     self.queue.current = None
                     if self._interrupt != "drop":
                         await self._requeue(book_id, self._interrupt)
-                except Exception as exc:  # noqa: BLE001
-                    logger.exception("analysis of %s failed", book_id)
-                    async with self.store.lock(book_id):
-                        s = self.store.script(book_id)
-                        s.update(status="error", detail=str(exc)[:300])
-                        self.store.save_script(book_id, s)
-                self.current = None  # finished or failed
+                self.current = None  # finished (or interrupted)
                 self.queue.set_current(None)
                 # Between analyses (nothing to do once every book has them; the book that was interrupted
                 # by a restart finishes first).
@@ -4293,7 +4312,8 @@ def setup(app: web.Application) -> None:
         waiting = {}
         for d in store.root.iterdir() if store.root.exists() else []:
             s = store.script(d.name) if (d / "script.json").exists() else None
-            if s and s.get("status") in ("queued", "running"):
+            # (and analyses that failed before failing stopped being possible: they're tried again too)
+            if s and s.get("status") in ("queued", "running", "error"):
                 waiting[d.name] = s
             elif s and s.get("status") == "casting":  # automatic casting cut short by a restart: carry on
                 analyzer._spawn_cast(d.name, s.get("auto_cast_engine") or cfg.voice_design_engine)
