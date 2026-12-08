@@ -1075,7 +1075,11 @@ now given the current count. When you start designing, the LLM stops and the voi
 designer loads next to the speech model (10–30 s). A banner at the top of every page shows these
 loads with a progress bar and confirms when the model is ready. The estimate is the slowest of the
 last three loads of that model, kept in `data\load-times.json` across restarts: the first load after
-a reboot reads from a cold disk cache (VoxCPM2: 170–250 s, against about 50–80 s warm).
+a reboot reads from a cold disk cache (VoxCPM2: 150–250 s, against about 50 s warm).
+VoxCPM2 is loaded leaner than its own loader does it: its layers are built without weights and its bfloat16
+checkpoint goes from disk straight to the GPU (`voxcpm_engine._lean_from_local`). Its own loader built the model
+on the CPU in float32 first, and PyTorch kept that memory: 16.6 GB committed for good, against 5.7 GB now (2.2 GB
+in RAM), and the warm load went from 55–80 s to 51 s. The same speech to the byte.
 It only mentions pausing book analysis when analysis runs on this PC (`/api/gpu` reports the
 `backend`): analysis on the inference server never waits for this GPU. A designer load that is
 cancelled (the speech model switched under it) goes back to idle rather than staying "loading".

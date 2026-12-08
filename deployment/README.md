@@ -59,12 +59,14 @@ or delete the public hostname in the dashboard.
 - Uploads are limited by the server's 20 MB (Cloudflare Free allows 100 MB).
 
 **The VM** (`ElvenReader`): 8 vCPU, 8 GB, 200 GB on `E:\Hyper-V\ElvenReader`, starts and stops with
-the PC. 8 GB is enough with analysis on the 170HX: the speech model's worker keeps about 5.8 GB in RAM (it reserves
-16 GB, mostly paged out and never touched again), and while speaking the VM reads about 94 pages a second from
-its page file. Analysing on this PC needs 24 GB (`Set-VMMemory`, with the VM off). The VM runs below normal CPU
-priority on the host (`vm-priority.ps1`), so a game or anything else busy on the PC goes first. Hyper-V's own
-weights and caps (`Set-VMProcessor`) do nothing here: client Windows uses the root scheduler, where Windows runs the
-VM's processors as threads of its `vmmem` process. Network: an internal switch `ElvenReader-NAT` (host 192.168.250.1, VM 192.168.250.10, NAT
+the PC. 8 GB is enough with analysis on the 170HX. Measured during normal use (reading, two readers at once,
+browsing, voice design): 4.1-5.2 GB free and no paging. The speech worker holds 2.2 GB of RAM after loading
+(4.5 GB at its peak while loading) and Windows trims it to about 0.3 GB with no slowdown. Windows itself takes
+about 2 GB. The heaviest moment is Whisper transcribing a voice clip: 3.5 GB for its process for about 15 s,
+leaving 1.75 GB free. Analysing on this PC needs 24 GB (`Set-VMMemory`, with the VM off). The VM runs below
+normal CPU priority on the host (`vm-priority.ps1`), so a game or anything else busy on the PC goes first.
+Hyper-V's own weights and caps (`Set-VMProcessor`) do nothing here: client Windows uses the root scheduler, where
+Windows runs the VM's processors as threads of its `vmmem` process. Network: an internal switch `ElvenReader-NAT` (host 192.168.250.1, VM 192.168.250.10, NAT
 192.168.250.0/24). The host forwards `0.0.0.0:3950` to the VM and `192.168.250.1:9292` to the 170HX
 (`netsh interface portproxy show v4tov4`); a host firewall rule lets only the VM reach that port.
 

@@ -30,6 +30,67 @@ def _unquoted(text: str) -> str:
     return re.sub(r"\s{2,}", " ", _QUOTE_MARKS.sub("", text)).strip()
 
 
+def _lean_from_local(cls, path: str, optimize: bool = True, training: bool = False, device: str | None = None,
+                     lora_config=None):
+    """VoxCPM2Model.from_local (voxcpm 2.0.3) without its RAM: the original builds every layer on the CPU in
+    float32 (~8 GB of placeholder weights), casts them to bfloat16, reads the checkpoint into RAM and only then
+    moves it all to the GPU. PyTorch keeps the CPU memory it freed, so the worker held 16 GB committed (5 GB in RAM,
+    the rest in the page file) for good. Here the layers' weights are built empty (no memory), the bfloat16
+    checkpoint goes from disk straight to the GPU, and the model takes those tensors as its weights. The same
+    casts as the original, so the same model: buffers (rotary tables) are made on the CPU as before, the audio VAE
+    loaded in float32 as before. A weight the checkpoint doesn't have would stay empty: that fails the load."""
+    import contextlib
+    import os
+
+    import torch
+    from safetensors.torch import load_file
+    from transformers import LlamaTokenizerFast
+    from voxcpm.model.utils import get_dtype
+    from voxcpm.model.voxcpm2 import VoxCPMConfig
+    from voxcpm.modules.audiovae import AudioVAEV2
+
+    if training or lora_config is not None:
+        raise ValueError("the lean VoxCPM2 loader is for inference without LoRA")
+    with open(os.path.join(path, "config.json"), encoding="utf-8") as f:
+        config = VoxCPMConfig.model_validate_json(f.read())
+    tokenizer = LlamaTokenizerFast.from_pretrained(path)
+    vae_config = getattr(config, "audio_vae_config", None)
+    audio_vae = AudioVAEV2(config=vae_config) if vae_config else AudioVAEV2()
+    vae_state = torch.load(os.path.join(path, "audiovae.pth"), map_location="cpu", weights_only=True)
+    vae_state = vae_state.get("state_dict", vae_state)
+
+    @contextlib.contextmanager
+    def empty_weights():
+        """Parameters registered while building go to the meta device: shapes and dtypes, no memory (their random
+        initialisation, which runs after registering, does nothing there). Buffers stay real."""
+        register = torch.nn.Module.register_parameter
+
+        def on_meta(module, name, param):
+            register(module, name, param)
+            if param is not None:
+                p = module._parameters[name]
+                module._parameters[name] = type(p)(p.to("meta"), requires_grad=p.requires_grad)
+
+        torch.nn.Module.register_parameter = on_meta
+        try:
+            yield
+        finally:
+            torch.nn.Module.register_parameter = register
+
+    with empty_weights():
+        model = cls(config, tokenizer, audio_vae, None, device=device)
+    model = model.to(get_dtype(model.config.dtype))  # free for the empty weights; the buffers as the original casts them
+    model.audio_vae = model.audio_vae.to(torch.float32)
+    state = load_file(os.path.join(path, "model.safetensors"), device=model.device)
+    for key, value in vae_state.items():
+        state[f"audio_vae.{key}"] = value
+    model.load_state_dict(state, strict=False, assign=True)
+    empty = [n for n, t in [*model.named_parameters(), *model.named_buffers()] if t.is_meta]
+    if empty:
+        raise RuntimeError(f"VoxCPM2's checkpoint has no weights for {', '.join(empty[:5])}")
+    return model.to(model.device).eval().optimize(disable=not optimize)
+
+
 def _has_speech(take: list) -> bool:
     """Whether any of a take's chunks is louder than silence (QUIET_RMS)."""
     import numpy as np
@@ -146,7 +207,9 @@ class Engine(BaseEngine):
 
             inductor.use_static_cuda_launcher = False
         from voxcpm import VoxCPM
+        from voxcpm.model.voxcpm2 import VoxCPM2Model
 
+        VoxCPM2Model.from_local = classmethod(_lean_from_local)  # this worker process only; see _lean_from_local
         # ZipEnhancer (ModelScope) cleans noisy references; see _reference.
         self.denoise = bool(self.options.get("denoise_refs", True))
         kwargs = {"load_denoiser": self.denoise, "optimize": optimize}
