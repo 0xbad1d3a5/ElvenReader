@@ -1244,7 +1244,7 @@ async function libraryView() {
     const when = (b) => { const u = b.bookmark && b.bookmark.updated; return typeof u === "number" ? u : Date.parse(u) / 1000 || 0; };
     const recent = books.filter(b => when(b) > 0).sort((a, b) => when(b) - when(a)).slice(0, RECENT_MAX);
     if (!recent.length) return;
-    grid.append(h("h2", { class: "serieshead" }, "Continue Reading"));
+    grid.append(h("h2", { class: "libhead" }, "Continue Reading"));
     const paint = coverSheet(recent, 240);
     grid.append(carousel({ head: "Continue Reading", key: "recent", books: recent, start: 0 },
       (b) => card(b, true, paint, b.can_edit === false)));
