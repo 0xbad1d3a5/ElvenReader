@@ -162,6 +162,16 @@ def voice_usage(app: web.Application) -> dict[str, list[dict]]:
     return out
 
 
+def visible_usage(request: web.Request) -> dict[str, list[dict]]:
+    """voice_usage without the books the user may not see (a tester's view: permissions.hidden_books)."""
+    from .permissions import hidden_books
+
+    usage, hidden = voice_usage(request.app), hidden_books(request)
+    if not hidden:
+        return usage
+    return {v: kept for v, users in usage.items() if (kept := [u for u in users if u.get("book") not in hidden])}
+
+
 def details(app: web.Application, voice: Voice, usage: dict | None = None) -> dict:
     usage = voice_usage(app) if usage is None else usage
     return {**voice.details(), "used_by": usage.get(voice.id, []),
@@ -179,7 +189,7 @@ def _voice_or_404(request: web.Request) -> Voice:
 
 
 async def voice_get(request: web.Request) -> web.Response:
-    return web.json_response(details(request.app, _voice_or_404(request)))
+    return web.json_response(details(request.app, _voice_or_404(request), visible_usage(request)))
 
 
 async def voice_patch(request: web.Request) -> web.Response:
@@ -494,9 +504,13 @@ async def voice_select_candidate(request: web.Request) -> web.Response:
     return web.json_response(details(request.app, voice))
 
 
-def listing_details(app: web.Application, store: VoiceStore) -> list[dict]:
-    usage = voice_usage(app)
-    return [details(app, v, usage) for v in store.list()]
+def listing_details(request: web.Request, store: VoiceStore) -> list[dict]:
+    """Every voice with who uses it; for a tester, without the character voices of books they may not see."""
+    from .permissions import is_tester
+
+    usage = visible_usage(request)
+    return [details(request.app, v, usage) for v in store.list()
+            if not (is_tester(request) and v.source == "character" and v.id not in usage)]
 
 
 def setup(app: web.Application) -> None:

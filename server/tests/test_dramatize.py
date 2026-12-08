@@ -4,7 +4,7 @@ import json
 import pytest
 
 from elvenreader_server import dramatize as dz
-from elvenreader_server.app import make_app
+from elvenreader_server.app import PRON_KEY, make_app
 from test_server import AUTH, SPECS, make_cfg
 from elvenreader_server.audio import wav_bytes
 from elvenreader_server.voices import VoiceStore
@@ -2128,7 +2128,8 @@ async def test_users_read_everything_but_change_only_their_books(drama_client):
     assert (await (await c.get("/api/me", headers=AUTH)).json())["owner"] is True
     sam = await (await c.post("/api/users", json={"name": "Sam"}, headers=AUTH)).json()
     SAM = {"Authorization": f"Bearer {sam['token']}"}
-    assert await (await c.get("/api/me", headers=SAM)).json() == {"id": sam["id"], "name": "Sam", "owner": False}
+    assert await (await c.get("/api/me", headers=SAM)).json() == {"id": sam["id"], "name": "Sam", "owner": False,
+                                                                  "tester": False}
 
     # Sam reads the admin's book, read-only.
     books = (await (await c.get("/api/books", headers=SAM)).json())["books"]
@@ -2168,6 +2169,67 @@ async def test_users_read_everything_but_change_only_their_books(drama_client):
     assert (await c.post("/api/users", json={"name": "Eve"}, headers=SAM)).status == 403
     assert (await c.delete("/api/voices/nar", headers=SAM)).status == 403
     assert (await c.put("/api/queue", json={"order": []}, headers=SAM)).status == 403
+
+
+async def test_a_tester_sees_only_the_books_they_added(drama_client):
+    c = drama_client
+    await c.post("/api/books/book1", json={**book_payload(), "analyze": True}, headers=AUTH)  # the admin's
+    await wait_done(c)
+    tia = await (await c.post("/api/users", json={"name": "Tia", "tester": True}, headers=AUTH)).json()
+    TIA = {"Authorization": f"Bearer {tia['token']}"}
+    assert tia["tester"] and (await (await c.get("/api/me", headers=TIA)).json())["tester"] is True
+
+    # The site library isn't there for her: not listed, and the admin's book answers as if it didn't exist.
+    assert (await (await c.get("/api/books", headers=TIA)).json())["books"] == []
+    for path in ("/api/books/book1/script", "/api/books/book1", "/api/books/book1/cover", "/api/covers?ids=book1",
+                 "/api/books/book1/bookmark", "/api/pronunciations?book=book1"):
+        assert (await c.get(path, headers=TIA)).status == 404, path
+    assert (await c.put("/api/books/book1/bookmark", json={"chapter": 0, "paragraph": 1}, headers=TIA)).status == 404
+    assert (await c.post("/api/books/book1", json=book_payload(), headers=TIA)).status == 404
+    assert not [v for g in (await (await c.get("/api/series", headers=TIA)).json())["series"] for v in g["volumes"]]
+    assert (await (await c.get("/api/reports", headers=TIA)).json())["reports"] == []
+
+    # Her own book is hers as usual.
+    await c.post("/api/books/book2", json={**book_payload(), "analyze": True}, headers=TIA)
+    await wait_done(c, "book2")
+    assert [b["id"] for b in (await (await c.get("/api/books", headers=TIA)).json())["books"]] == ["book2"]
+    assert (await c.get("/api/books/book2/script", headers=TIA)).status == 200
+
+    # No longer a tester: the whole library again. The admin can't be one.
+    await c.patch(f"/api/users/{tia['id']}", json={"tester": False}, headers=AUTH)
+    assert {b["id"] for b in (await (await c.get("/api/books", headers=TIA)).json())["books"]} == {"book1", "book2"}
+    owner = (await (await c.get("/api/me", headers=AUTH)).json())["id"]
+    assert (await c.patch(f"/api/users/{owner}", json={"tester": True}, headers=AUTH)).status == 400
+
+
+async def test_deleting_a_book(drama_client):
+    c = drama_client
+    store = c.server.app[dz.DRAMA_STORE_KEY]
+    await c.post("/api/books/book1", json={**book_payload(), "analyze": True}, headers=AUTH)  # the admin's
+    await wait_done(c)
+    sam = await (await c.post("/api/users", json={"name": "Sam"}, headers=AUTH)).json()
+    SAM = {"Authorization": f"Bearer {sam['token']}"}
+    assert (await c.delete("/api/books/book1", headers=SAM)).status == 403  # not his
+
+    # A book both added leaves only his library when he deletes it.
+    await c.post("/api/books/book2", json={**book_payload(), "analyze": True}, headers=SAM)
+    await wait_done(c, "book2")
+    owner = (await (await c.get("/api/me", headers=AUTH)).json())["id"]
+    store.add_user("book2", owner)
+    r = await c.delete("/api/books/book2", headers=SAM)
+    assert r.status == 200 and (await r.json()) == {"deleted": False, "left": True}
+    assert store.book("book2") is not None and store.summary("book2")["users"] == [owner]
+    assert (await c.delete("/api/books/book2", headers=SAM)).status == 403  # no longer his
+
+    # The admin's delete removes it, with its pronunciations.
+    await c.post("/api/pronunciations", json={"term": "Alice", "respelling": "Aleese", "scope": "book", "book": "book1"},
+                 headers=AUTH)
+    r = await c.delete("/api/books/book1", headers=AUTH)
+    assert r.status == 200 and (await r.json())["deleted"] is True
+    assert not store.dir("book1").exists() and (await c.get("/api/books/book1/script", headers=AUTH)).status == 404
+    assert not [e for e in c.server.app[PRON_KEY].all() if e.book == "book1"]
+    assert [b["id"] for b in (await (await c.get("/api/books", headers=AUTH)).json())["books"]] == ["book2"]
+    assert (await c.delete("/api/books/book1", headers=AUTH)).status == 404
 
 
 async def test_user_pronunciations_follow_the_users_books(drama_client):

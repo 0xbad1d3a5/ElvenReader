@@ -2461,7 +2461,8 @@ class Analyzer:
                         self.current = None  # the server stops: the book stays first in the saved order, so it resumes first
                         raise
                     self.queue.current = None
-                    await self._requeue(book_id, self._interrupt)
+                    if self._interrupt != "drop":
+                        await self._requeue(book_id, self._interrupt)
                 except Exception as exc:  # noqa: BLE001
                     logger.exception("analysis of %s failed", book_id)
                     async with self.store.lock(book_id):
@@ -2744,6 +2745,15 @@ class Analyzer:
         if book_id == self.current:
             return self._set_aside("bottom")
         return self.queue.to_bottom(book_id)
+
+    async def drop(self, book_id: str) -> None:
+        """The book is being deleted: out of the queue, and its analysis stopped (not put back)."""
+        self.queue.remove(book_id)
+        if book_id == self.current and self._set_aside("drop"):
+            for _ in range(100):
+                if self.current != book_id:
+                    break
+                await asyncio.sleep(0.1)
 
     def _spawn_cast(self, book_id: str, engine: str) -> None:
         tasks = self.app[CAST_TASKS_KEY] if CAST_TASKS_KEY in self.app else set()
@@ -3442,10 +3452,11 @@ async def gpu_status(request: web.Request) -> web.Response:
     the speech model and voice designer (loading progress), and the analysis LLM."""
     from .activity import ACTIVITY_KEY
     from .app import ENGINES_KEY, viewer_version
+    from .permissions import can_see
 
     app = request.app
     analyzer = app[ANALYZER_KEY]
-    book = analyzer.current
+    book = analyzer.current if analyzer.current and can_see(request, analyzer.current) else None
     title = ((app[DRAMA_STORE_KEY].summary(book) or {}).get("title", "") if book else "")
     return web.json_response({
         "viewer": viewer_version(),
@@ -3457,9 +3468,9 @@ async def gpu_status(request: web.Request) -> web.Response:
     })
 
 
-def _queue_json(app: web.Application) -> dict:
+def _queue_json(app: web.Application, hidden: set[str] = frozenset()) -> dict:
     """The analysis queue for the Queue page: the book being analysed, the books waiting (in order) and the
-    books whose voices are still to be created."""
+    books whose voices are still to be created (without the `hidden` ones: permissions.hidden_books)."""
     store = app[DRAMA_STORE_KEY]
     analyzer = app[ANALYZER_KEY]
     from .series import book_series
@@ -3473,14 +3484,21 @@ def _queue_json(app: web.Application) -> dict:
                 "lines": len(s.get("lines", {})), "cover": store.cover(book_id) is not None,
                 "cover_v": cover_version(store, book_id)}
 
-    casting = [b for b in store.ids() if store.script(b).get("status") == "casting"]
-    return {"current": item(analyzer.current) if analyzer.current else None,
-            "queued": [item(b) for b in analyzer.queue.items],
+    casting = [b for b in store.ids() if store.script(b).get("status") == "casting" and b not in hidden]
+    current = analyzer.current if analyzer.current not in hidden else None
+    return {"current": item(current) if current else None,
+            "queued": [item(b) for b in analyzer.queue.items if b not in hidden],
             "casting": [item(b) for b in casting]}
 
 
+def _queue_answer(request: web.Request) -> web.Response:
+    from .permissions import hidden_books
+
+    return web.json_response(_queue_json(request.app, hidden_books(request)))
+
+
 async def queue_get(request: web.Request) -> web.Response:
-    return web.json_response(_queue_json(request.app))
+    return _queue_answer(request)
 
 
 async def queue_put(request: web.Request) -> web.Response:
@@ -3490,7 +3508,7 @@ async def queue_put(request: web.Request) -> web.Response:
     if not isinstance(order, list) or not all(isinstance(b, str) for b in order):
         return web.json_response({"error": "Send {\"order\": [book ids]}"}, status=400)
     request.app[ANALYZER_KEY].queue.reorder(order)
-    return web.json_response(_queue_json(request.app))
+    return _queue_answer(request)
 
 
 async def queue_now(request: web.Request) -> web.Response:
@@ -3498,7 +3516,7 @@ async def queue_now(request: web.Request) -> web.Response:
     if not request.app[ANALYZER_KEY].analyse_now(request.match_info["book"]):
         return web.json_response({"error": "That book isn't waiting in the queue"}, status=404)
     await asyncio.sleep(0.2)  # let the switch happen, so the answer shows it
-    return web.json_response(_queue_json(request.app))
+    return _queue_answer(request)
 
 
 async def queue_bottom(request: web.Request) -> web.Response:
@@ -3506,7 +3524,7 @@ async def queue_bottom(request: web.Request) -> web.Response:
     if not request.app[ANALYZER_KEY].send_to_bottom(request.match_info["book"]):
         return web.json_response({"error": "That book isn't in the queue"}, status=404)
     await asyncio.sleep(0.2)
-    return web.json_response(_queue_json(request.app))
+    return _queue_answer(request)
 
 
 async def queue_delete(request: web.Request) -> web.Response:
@@ -3519,19 +3537,22 @@ async def queue_delete(request: web.Request) -> web.Response:
         s = store.script(book_id)
         s.update(status="none", detail="taken out of the analysis queue")
         store.save_script(book_id, s)
-    return web.json_response(_queue_json(request.app))
+    return _queue_answer(request)
 
 
 async def list_books(request: web.Request) -> web.Response:
     from . import bookmark
-    from .permissions import can_book
+    from .permissions import can_book, hidden_books
     from .profiles import current
     from .series import series_name as _series_name, volume_key
 
     store = request.app[DRAMA_STORE_KEY]
     pid = current(request)
+    hidden = hidden_books(request)
     books = []
     for book_id in store.ids():
+        if book_id in hidden:
+            continue
         summary = store.summary(book_id) or {}
         s = store.script(book_id)
         public = ScriptStore.public(s)
@@ -3740,6 +3761,50 @@ async def get_covers(request: web.Request) -> web.StreamResponse:
     path = await asyncio.to_thread(cover_sprite, store, ids, width)
     cache = "private, max-age=31536000, immutable" if request.query.get("v") else "private, no-cache"
     return web.FileResponse(path, headers={"Content-Type": "image/jpeg", "Cache-Control": cache})
+
+
+async def delete_book(request: web.Request) -> web.Response:
+    """DELETE /api/books/{book}: the book leaves the user's library. Someone else's too (a book two people added):
+    it stays for them. Otherwise (and always for the admin) it's deleted: its text, analysis, cast, recorded speech,
+    bookmarks, reports and pronunciations; voices only its characters used go too, but not the series' memory."""
+    import shutil
+
+    from . import bookfile
+    from .app import PRON_KEY
+    from .permissions import book_users, is_admin
+    from .profiles import current
+
+    store = request.app[DRAMA_STORE_KEY]
+    book_id = request.match_info["book"]
+    try:
+        if store.book(book_id) is None:
+            return web.json_response({"error": "No such book"}, status=404)
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    me, users = current(request), book_users(request.app, book_id)
+    if not is_admin(request) and [u for u in users if u != me]:
+        async with store.lock(book_id):
+            meta = store.summary(book_id) or {}
+            meta["users"] = [u for u in users if u != me]
+            (store.dir(book_id) / "meta.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        return web.json_response({"deleted": False, "left": True})
+    if store.script(book_id).get("status") == "casting":
+        return web.json_response({"error": "Its voices are being created; delete it when that's done"}, status=409)
+    await request.app[ANALYZER_KEY].drop(book_id)
+    async with store.lock(book_id):
+        st = bookfile._state(request.app)
+        for cache in (st.readers, st.seen, st.voice_files):
+            cache.pop(book_id, None)
+        st.dirty.discard(book_id)
+        await asyncio.to_thread(shutil.rmtree, store.dir(book_id))
+    pron = request.app[PRON_KEY]
+    for e in pron.all():
+        if e.book == book_id:
+            pron.delete(e.id)
+    store.locks.pop(book_id, None)
+    delete_unused_voices(request.app)
+    logger.info("%s: deleted", book_id)
+    return web.json_response({"deleted": True})
 
 
 async def upload_book(request: web.Request) -> web.Response:
@@ -4267,6 +4332,7 @@ def setup(app: web.Application) -> None:
     r.add_get("/api/books/{book}/pictures", list_pictures)
     r.add_get("/api/books/{book}/picture", get_picture)
     r.add_post("/api/books/{book}", upload_book)
+    r.add_delete("/api/books/{book}", delete_book)
     r.add_patch("/api/books/{book}", rename_book)
     r.add_get("/api/books/{book}/script", get_script)
     r.add_post("/api/books/{book}/analyze", analyze)

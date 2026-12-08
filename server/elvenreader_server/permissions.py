@@ -1,6 +1,7 @@
 """Who may change what.
 
-Every user reads the whole library. Each user changes only the books they added (a book's `users` in its meta.json):
+Every user reads the whole library, except testers (a user's `role`), who see only the books they added. Each user
+changes only the books they added (a book's `users` in its meta.json):
 their analysis, cast, voices, pronunciations, series. The same EPUB added by two people is one book that both may
 change (its analysis and voices are shared). Books from before users are the owner's.
 
@@ -34,6 +35,26 @@ def _user(request: web.Request) -> dict | None:
 def is_admin(request: web.Request) -> bool:
     user = _user(request)
     return bool(user and user.get("owner"))
+
+
+def is_tester(request: web.Request) -> bool:
+    """A tester (profiles.py `role`) sees only the books they added: not the site library."""
+    user = _user(request)
+    return bool(user and user.get("role") == "tester" and not user.get("owner"))
+
+
+def can_see(request: web.Request, book_id: str) -> bool:
+    """Whether the user may see a book at all: everyone sees every book, but a tester only their own."""
+    return not is_tester(request) or can_book(request, book_id)
+
+
+def hidden_books(request: web.Request) -> set[str]:
+    """The books the user may not see (none, unless they're a tester): to leave out of lists."""
+    if not is_tester(request):
+        return set()
+    from .dramatize import DRAMA_STORE_KEY
+
+    return {b for b in request.app[DRAMA_STORE_KEY].ids() if not can_book(request, b)}
 
 
 def book_users(app: web.Application, book_id: str) -> list[str]:
@@ -81,9 +102,38 @@ def forbidden(what: str = "This belongs to someone else") -> web.Response:
     return web.json_response({"error": what}, status=403)
 
 
-def check(request: web.Request) -> web.Response | None:
-    """None if the request's user may do this; otherwise the 403 answer."""
+def _unseen(request: web.Request) -> web.Response | None:
+    """A tester asking for a book that isn't theirs gets the same answer as for a book that doesn't exist."""
+    from .dramatize import DRAMA_STORE_KEY
+
     path, method = request.path, request.method
+    m = _BOOK.match(path) or _QUEUE_BOOK.match(path)
+    books = [m.group(1)] if m else [b for b in request.query.get("ids", "").split(",") if b] if path == "/api/covers" else []
+    for book in books:
+        if can_see(request, book):
+            continue
+        try:
+            exists = request.app[DRAMA_STORE_KEY].book(book) is not None
+        except ValueError:
+            continue  # not a book id: the handler says so
+        if not exists and method == "POST" and path == f"/api/books/{book}":
+            continue  # adding a new book
+        return web.json_response({"error": "No such book"}, status=404)
+    if m := _VOICE.match(path):  # another book's character voice
+        from .app import VOICES_KEY
+        from .voice_edit import visible_usage
+
+        voice = request.app[VOICES_KEY].get(m.group(1))
+        if voice is not None and voice.source == "character" and voice.id not in visible_usage(request):
+            return web.json_response({"error": "No such voice"}, status=404)
+    return None
+
+
+def check(request: web.Request) -> web.Response | None:
+    """None if the request's user may do this; otherwise the 403 answer (404 for a book a tester may not see)."""
+    path, method = request.path, request.method
+    if is_tester(request) and (unseen := _unseen(request)) is not None:
+        return unseen
     if is_admin(request) or method in _READ or path in _ANYONE:
         return None
     if m := _BOOK.match(path):  # a book: anyone adds one (they may change it then); otherwise it must be theirs

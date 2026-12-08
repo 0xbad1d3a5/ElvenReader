@@ -435,6 +435,10 @@ Content-Security-Policy blocks other scripts, such as an analytics beacon a prox
   from their books' cast), the analysis queue (others see their books' progress in their library),
   renaming and merging series, and the users. The Series page shows others only the series of their
   own books (a series' pronunciations when all its books are theirs).
+* **Testers** (*Make tester* on the Users page, or *Tester* when adding a user) see only the books
+  they added: no Site library, and the server answers 404 for anyone else's book, cover, series,
+  queue entry, report, pronunciations and character voices, as if they weren't there. Otherwise
+  they're like everyone else.
 * Books from before users belong to the admin. Who added a book is in its `meta.json` (`users`);
   users and their tokens are in `data\profiles.json`. The server checks every change
   (`permissions.py`) and answers 403 to anything else.
@@ -529,7 +533,11 @@ and tiers, and the series' characters join the cast, without labelling the lines
 picked yourself are kept). Otherwise the series cast is applied when the book is next analysed. The
 book also leaves its old series' memory. The **Series** page lists each series with its books and
 cast size, and can **rename** a series (for all its books) or **merge** it into another (the same
-characters become one; the other series' voices win).
+characters become one; the other series' voices win). 🗑 next to a book you added **deletes** it:
+its text, analysis, cast, recorded speech, bookmarks, reports and pronunciations (voices only its
+characters used go too; the series keeps its memory). A book someone else added too only leaves
+your library; the admin's 🗑 deletes it for everyone. A book whose voices are being created can't
+be deleted until that's done.
 
 **Volume order** follows each book's title: the number after *Vol.*, *Volume*, *V*, *Book* or *Part*
 (*Part 2 Volume 3* sorts as 2, 3), or a number at the very end. A book without one is listed last

@@ -99,9 +99,11 @@ async def book_reports(request: web.Request) -> web.Response:
 async def all_reports(request: web.Request) -> web.Response:
     """GET /api/reports[?type=]: every book's reports, newest first (for cleaning up the analysis)."""
     from .dramatize import DRAMA_STORE_KEY
+    from .permissions import hidden_books
 
     kind = request.query.get("type")
-    out = [r for b in request.app[DRAMA_STORE_KEY].ids() for r in read(request.app, b)
+    hidden = hidden_books(request)
+    out = [r for b in request.app[DRAMA_STORE_KEY].ids() if b not in hidden for r in read(request.app, b)
            if not kind or r.get("type") == kind]
     out.sort(key=lambda r: -r.get("t", 0))
     return web.json_response({"reports": out, "types": TYPES})

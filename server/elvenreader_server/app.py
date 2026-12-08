@@ -343,11 +343,18 @@ async def voices(request: web.Request) -> web.Response:
     if request.query.get("details") == "1":  # the voice editor: every voice, with who uses it
         from .voice_edit import listing_details
 
-        return web.json_response({"voices": listing_details(request.app, store),
+        return web.json_response({"voices": listing_details(request, store),
                                   "default": default.id if default else None})
     include_characters = request.query.get("all") == "1"
-    items = [v.public() for v in store.list() if include_characters or v.source != "character"]
-    return web.json_response({"voices": items, "default": default.id if default else None})
+    items = [v for v in store.list() if include_characters or v.source != "character"]
+    from .permissions import is_tester
+
+    if include_characters and is_tester(request):  # only their own books' characters
+        from .voice_edit import visible_usage
+
+        usage = visible_usage(request)
+        items = [v for v in items if v.source != "character" or v.id in usage]
+    return web.json_response({"voices": [v.public() for v in items], "default": default.id if default else None})
 
 
 async def voice_create(request: web.Request) -> web.Response:
@@ -525,6 +532,17 @@ async def pronunciations(request: web.Request) -> web.Response:
         return web.json_response(_all_pronunciations(request))
     book = request.query.get("book") or None
     series = request.query.get("series") or _series_of(request.app, book)
+    from .permissions import can_see, hidden_books, is_tester
+
+    if is_tester(request):  # only their own books and those books' series
+        from .dramatize import DRAMA_STORE_KEY
+        from .pronunciation import series_key
+
+        hidden = hidden_books(request)
+        theirs = {series_key(s) for b in request.app[DRAMA_STORE_KEY].ids() if b not in hidden
+                  if (s := _series_of(request.app, b))}
+        if (book and not can_see(request, book)) or (series and series_key(series) not in theirs):
+            return web.json_response({"error": "No such book"}, status=404)
     users = book_users(request.app, book) if book else [u for u in [current(request)] if u]
     return web.json_response({**request.app[PRON_KEY].listing(book, series or None, users), "users": users})
 

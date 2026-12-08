@@ -295,10 +295,11 @@ async def list_series(request: web.Request) -> web.Response:
     """Every series: its stored memory plus `volumes` (its library books in volume order, each with `added_by`: the
     names of the users who added it), `cast` and `voiced`."""
     from .dramatize import DRAMA_STORE_KEY
-    from .permissions import book_users
+    from .permissions import book_users, can_book, hidden_books, is_tester
     from .profiles import all_users
 
     store = request.app[DRAMA_STORE_KEY]
+    hidden = hidden_books(request)
     names = {u["id"]: u["name"] for u in all_users(request.app)}
     groups: dict[str, dict] = {}
     for data in request.app[SERIES_KEY].all():
@@ -306,13 +307,18 @@ async def list_series(request: web.Request) -> web.Response:
         groups[series_slug(data["name"])] = {**data, "cast": len(chars),
                                              "voiced": sum(1 for e in chars.values() if e.get("voice")), "volumes": []}
     for book_id in store.ids():
+        if book_id in hidden:
+            continue
         info = series_info(request.app, book_id)
         g = groups.setdefault(series_slug(info["series"]), {"name": info["series"], "characters": {}, "books": {},
                                                             "cast": 0, "voiced": 0, "volumes": []})
         g["volumes"].append({"id": book_id, "title": info["title"], "auto": info["auto"], "volume": info["volume"],
-                             "added_by": [names[u] for u in book_users(request.app, book_id) if u in names]})
+                             "added_by": [names[u] for u in book_users(request.app, book_id) if u in names],
+                             "can_edit": can_book(request, book_id)})
     for g in groups.values():
         g["volumes"].sort(key=lambda b: (b["volume"] or [float("inf")], b["title"]))
+    if is_tester(request):  # only the series of their own books
+        groups = {k: g for k, g in groups.items() if g["volumes"]}
     return web.json_response({"series": sorted(groups.values(), key=lambda g: g["name"].lower())})
 
 

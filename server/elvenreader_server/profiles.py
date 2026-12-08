@@ -89,7 +89,8 @@ def current(request: web.Request) -> str | None:
 
 
 def public(user: dict) -> dict:
-    return {"id": user["id"], "name": user["name"], "owner": bool(user.get("owner"))}
+    return {"id": user["id"], "name": user["name"], "owner": bool(user.get("owner")),
+            "tester": user.get("role") == "tester" and not user.get("owner")}
 
 
 def _name(body) -> str | None:
@@ -128,23 +129,27 @@ async def list_users(request: web.Request) -> web.Response:
 
 
 async def add_user(request: web.Request) -> web.Response:
+    """{"name": ..., "tester": bool}: a tester sees only the books they add, not the site library."""
     if (denied := _owner_only(request)) is not None:
         return denied
-    name = _name(await request.json())
+    body = await request.json()
+    name = _name(body)
     if not name:
         return web.json_response({"error": "a user needs a name"}, status=400)
     users = all_users(request.app)
     with _lock:
         if any(u["name"].lower() == name.lower() for u in users):
             return web.json_response({"error": f"there is already a user called {name}"}, status=409)
-        user = {"id": "p-" + secrets.token_hex(4), "name": name, "created": time.time(), "token": new_token()}
+        user = {"id": "p-" + secrets.token_hex(4), "name": name, "created": time.time(), "token": new_token(),
+                **({"role": "tester"} if body.get("tester") else {})}
         _save(request.app, users + [user])
     return web.json_response(_managed(request, user), status=201)
 
 
 async def change_user(request: web.Request) -> web.Response:
-    """{"name": ...} renames a user; {"new_link": true} gives them a new token (their old link stops working). The
-    owner's token is the server's own (config.json): it isn't changed here."""
+    """{"name": ...} renames a user; {"new_link": true} gives them a new token (their old link stops working);
+    {"tester": bool} makes them a tester or not. The owner's token is the server's own (config.json): it isn't
+    changed here, and the owner is never a tester."""
     if (denied := _owner_only(request)) is not None:
         return denied
     uid, body = request.match_info["user"], await request.json()
@@ -164,6 +169,13 @@ async def change_user(request: web.Request) -> web.Response:
             if user.get("owner"):
                 return web.json_response({"error": "the owner's link is the server's token (config.json)"}, status=400)
             user["token"] = new_token()
+        if "tester" in body:
+            if user.get("owner"):
+                return web.json_response({"error": "the owner sees everything"}, status=400)
+            if body["tester"]:
+                user["role"] = "tester"
+            else:
+                user.pop("role", None)
         _save(request.app, users)
     return web.json_response(_managed(request, user))
 

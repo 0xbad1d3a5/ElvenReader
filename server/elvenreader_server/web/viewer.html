@@ -825,8 +825,18 @@ async function seriesView() {
           (v.added_by || []).length ? h("span", { class: "small muted", title: "Who added this book (it is in their library)" },
             ` \u00b7 added by ${v.added_by.join(", ")}`) : null,
           ME.owner || mine.has(v.id) ? h("button", { class: "iconbtn", title: "Rename the book (the title sets its place in the series)",
-            onclick: async () => { if (await renameBook(v.id, v.title)) render(); } }, "\u270E") : null))) : null));
+            onclick: async () => { if (await renameBook(v.id, v.title)) render(); } }, "\u270E") : null,
+          ME.owner || mine.has(v.id) ? h("button", { class: "iconbtn", title: "Delete the book",
+            onclick: () => deleteBook(v).then(done => done && render()) }, "\uD83D\uDDD1") : null))) : null));
     }
+  }
+  // Someone else added it too: it only leaves your library. Otherwise (and for the admin) it's gone for everyone.
+  async function deleteBook(v) {
+    const shared = !ME.owner && (v.added_by || []).length > 1;
+    if (!confirm(shared ? `Remove \u201c${v.title}\u201d from your library? ${v.added_by.filter(n => n !== ME.name).join(", ")} keep it.`
+        : `Delete \u201c${v.title}\u201d? Its text, analysis, cast, recorded speech, bookmarks and pronunciations are removed` +
+          (ME.owner && (v.added_by || []).length > 1 ? ` for everyone (${v.added_by.join(", ")}).` : "."))) return false;
+    try { await api("DELETE", `/api/books/${v.id}`); return true; } catch (e) { alert(e.message); return false; }
   }
   render().catch(e => tokenScreen.shown || $("#slist").replaceChildren(h("p", {}, "Error: " + e.message)));
 }
@@ -1525,11 +1535,15 @@ async function usersView() {
   function card(u) {
     return h("div", { class: "sr" },
       h("h3", {}, "\uD83D\uDC64 " + u.name, u.owner ? h("span", { class: "small muted" }, "admin") : null,
+        u.tester ? h("span", { class: "small muted" }, "tester") : null,
         u.you ? h("span", { class: "small muted" }, "(this device)") : null, h("span", { class: "grow" }),
         h("button", { class: "small", onclick: () => {
           const to = (prompt("Name", u.name) || "").trim();
           if (to && to !== u.name) call("PATCH", `/api/users/${u.id}`, { name: to });
         } }, "Rename\u2026"),
+        u.owner ? null : h("button", { class: "small", title: u.tester ? "Let them see the whole library again"
+            : "They see only the books they add, not the site library",
+          onclick: () => call("PATCH", `/api/users/${u.id}`, { tester: !u.tester }) }, u.tester ? "Not a tester" : "Make tester"),
         u.owner ? null : h("button", { class: "small", title: "Their current link stops working; they open the new one",
           onclick: () => confirm(`Give ${u.name} a new link? Their current link stops working on every device.`) &&
             call("PATCH", `/api/users/${u.id}`, { new_link: true }) }, "New link"),
@@ -1537,23 +1551,26 @@ async function usersView() {
           onclick: () => confirm(`Delete ${u.name}? Their link stops working and their bookmarks are forgotten.`) &&
             call("DELETE", `/api/users/${u.id}`) }, "Delete")),
       h("div", { class: "small muted" }, u.owner ? "Can change everything: every book, voices, settings, series, the queue and users."
+        : u.tester ? "Tester: sees and changes only the books they added (not the site library)."
         : "Reads every book; changes only the books they added."),
       h("div", { class: "userlinks" }, ...u.links.map(linkRow)));
   }
   async function render() {
     const { users } = await get("/api/users");
     const name = h("input", { placeholder: "Name", maxlength: 40, style: { flex: "1", minWidth: "10em" } });
+    const tester = h("input", { type: "checkbox", style: { width: "auto" } });
     const add = async (e) => {
       e.preventDefault();
-      if (name.value.trim()) await call("POST", "/api/users", { name: name.value.trim() });
+      if (name.value.trim()) await call("POST", "/api/users", { name: name.value.trim(), tester: tester.checked });
     };
     el.replaceChildren(
       h("p", { class: "small muted" }, "Everyone opens the library with their own link: on a phone, scan its QR code. The link " +
         "says who they are, so each device stays with its user: their bookmarks are their own, and they can change only the " +
-        "books they added (everyone can read every book). The PC itself is always the admin."),
+        "books they added (everyone can read every book, except testers: they see only their own). The PC itself is always the admin."),
       ...users.map(card),
       h("form", { class: "sr", onsubmit: add }, h("h3", {}, "Add a user"),
-        h("div", { class: "ulink" }, name, h("button", { class: "primary" }, "Add"))));
+        h("div", { class: "ulink" }, name, h("button", { class: "primary" }, "Add")),
+        h("label", { class: "small", title: "They see only the books they add, not the site library" }, tester, " Tester")));
   }
   render().catch(e => tokenScreen.shown || el.replaceChildren(h("p", {}, "Error: " + e.message)));
 }
