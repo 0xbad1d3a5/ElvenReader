@@ -60,28 +60,32 @@
   .grid .libsec > summary { cursor:pointer; font-size:19px; font-weight:700; }
   .grid .libsec > summary .small { font-weight:400; margin-left:8px; }
   .grid .libsec > .grid { padding:14px 0 0; }
-  /* A series with several books: one row of covers. Translucent ‹ › on the covers' edges show there are more (and scroll there,
-     as does a swipe); each fades away when there's nothing more that way. */
+  /* A series with several books: one row of covers. Its edges fade where there are more books that way, with a translucent ‹ ›
+     over the covers there (a swipe scrolls too); both go away when there's nothing more that way. */
+  @property --fl { syntax:"<length>"; inherits:false; initial-value:0px; }
+  @property --fr { syntax:"<length>"; inherits:false; initial-value:0px; }
   .carousel { grid-column:1/-1; position:relative; min-width:0; }
   .carousel .ctrack { display:grid; grid-auto-flow:column; gap:var(--gap, 18px); overflow-x:auto;
     grid-auto-columns:calc((100% - (var(--cols, 4) - 1) * var(--gap, 18px)) / var(--cols, 4));
-    scroll-snap-type:x mandatory; scroll-behavior:smooth; overscroll-behavior-x:contain; scrollbar-width:none; }
+    scroll-snap-type:x mandatory; scroll-behavior:smooth; overscroll-behavior-x:contain; scrollbar-width:none;
+    --fl:0px; --fr:0px; transition:--fl .25s, --fr .25s;
+    -webkit-mask-image:linear-gradient(to right, #0000, #000 var(--fl), #000 calc(100% - var(--fr)), #0000);
+    mask-image:linear-gradient(to right, #0000, #000 var(--fl), #000 calc(100% - var(--fr)), #0000); }
+  .carousel.more-l .ctrack { --fl:36px; } .carousel.more-r .ctrack { --fr:36px; }
   .carousel .ctrack::-webkit-scrollbar { display:none; }
   .carousel .ctrack > .book { scroll-snap-align:start; }
-  .carousel .cnav { position:absolute; top:0; z-index:2; height:var(--coverh, 50%); width:64px; margin:0; padding:0 8px; border:0;
-    box-shadow:none; color:#fff; cursor:pointer; display:flex; align-items:center; transition:opacity .25s;
-    background:linear-gradient(to right, #000a, #0000); border-radius:10px 0 0 0; justify-content:flex-start; }
-  .carousel .cnav.next { left:auto; right:0; background:linear-gradient(to left, #000a, #0000); border-radius:0 10px 0 0;
-    justify-content:flex-end; }
-  .carousel .cnav.prev { left:0; }
+  .carousel .cnav { position:absolute; top:0; z-index:2; height:var(--coverh, 50%); width:auto; margin:0; padding:0 8px; border:0;
+    border-radius:0; background:none; box-shadow:none; color:#fff; cursor:pointer; display:flex; align-items:center; transition:opacity .25s; }
+  .carousel .cnav.prev { left:0; } .carousel .cnav.next { right:0; }
   .carousel .cnav span { width:38px; height:38px; flex:none; border-radius:50%; display:flex; align-items:center; justify-content:center;
-    line-height:0; padding:0; background:#0006; border:1px solid #fff6; backdrop-filter:blur(3px);
+    line-height:0; padding:0; background:#0008; border:1px solid #fff6; backdrop-filter:blur(3px); box-shadow:0 1px 6px #0006;
     transition:background .15s, transform .15s; }
-  .carousel .cnav:hover span { background:#000a; transform:scale(1.08); }
+  .carousel .cnav:hover span { background:#000b; transform:scale(1.08); }
   .carousel .cnav:focus-visible span { outline:2px solid var(--accent, #7aa2ff); }
   .carousel .cnav.off { opacity:0; pointer-events:none; }
   @media (max-width: 640px) {
-    .carousel .cnav { width:40px; padding:0 4px; }
+    .carousel .cnav { padding:0 4px; }
+    .carousel.more-l .ctrack { --fl:22px; } .carousel.more-r .ctrack { --fr:22px; }
     .carousel .cnav span { width:28px; height:28px; } .carousel .cnav svg { width:15px; height:15px; }
   }
   .seriessel { max-width:18em; font-size:12.5px; padding:2px 4px; } dialog .seriessel { max-width:none; width:100%; }
@@ -187,9 +191,8 @@
     .book .info { padding:6px 7px; }
     .book .title { font-size:12px; line-height:1.25; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; }
     .book .small { font-size:10.5px; }
-    .book .au, .book .stats, .book .lines, .book .series { display:none; }
+    .book .au, .book .stats, .book .lines, .book .series, .book .status, .book .ro, .book .info .bar, .book .info button { display:none; }
     .book .bm { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-    .book .info button { font-size:11px; padding:3px 6px; }
   }
   .bar { height:5px; background:var(--line); border-radius:3px; overflow:hidden; margin:6px 0; } .bar > div { height:100%; background:var(--accent); }
   .layout { display:grid; grid-template-columns:300px 1fr; height:calc(100vh - 55px); }
@@ -1245,6 +1248,8 @@ async function libraryView() {
       const max = track.scrollWidth - track.clientWidth;
       prev.classList.toggle("off", track.scrollLeft <= 2);
       next.classList.toggle("off", track.scrollLeft >= max - 2);
+      box.classList.toggle("more-l", track.scrollLeft > 2);
+      box.classList.toggle("more-r", track.scrollLeft < max - 2);
       const cover = cards[0] && cards[0].querySelector(".cover");
       if (cover && cover.offsetHeight) box.style.setProperty("--coverh", cover.offsetHeight + 1 + "px");
     };
@@ -1285,9 +1290,9 @@ async function libraryView() {
         b.bookmark ? h("div", { class: "small bm", title: `Where ${ME.name} is: ${b.bookmark.title}. Opens there.` },
           `\uD83D\uDD16 ${Math.round(b.bookmark.percent)}% \u00b7 ${b.bookmark.title}`) : null,
         BUSY.includes(b.status) ? h("div", { class: "bar" }, h("div", { style: { width: (b.status === "casting" ? 100 : b.progress * 100) + "%" } })) : null,
-        h("div", { class: "small" }, statusText(b)),
+        h("div", { class: "small status" }, statusText(b)),
         h("div", { class: "small muted lines" }, `${b.lines} lines \u00b7 ${b.characters} characters \u00b7 ${b.voiced} voiced`),
-        b.can_edit === false && !site ? h("div", { class: "small muted", title: "You can read and listen; only the books you added can be changed" },
+        b.can_edit === false && !site ? h("div", { class: "small muted ro", title: "You can read and listen; only the books you added can be changed" },
           "\uD83D\uDD12 Read-only") : null,
         b.can_edit !== false && (b.status === "none" || b.status === "error") ? h("button", { class: "small", style: { marginTop: "6px", marginRight: "4px" },
           title: "Put it back in the analysis queue; it continues where it stopped",
