@@ -31,7 +31,7 @@ Cloudflare, which serves `reader.example.com` over HTTPS with its own certificat
 **Setup:**
 1. In the Cloudflare dashboard, go to **Networking → Tunnels** (Ctrl K, "Tunnels"). Create a tunnel (Cloudflared)
    named `ElvenReader`. Save the `eyJ...` token from its install command (the whole command is fine) to
-   `E:\Hyper-V\ElvenReader-Pilot\cloudflared-token.txt`. Don't run the command on the host.
+   `E:\Hyper-V\ElvenReader\cloudflared-token.txt`. Don't run the command on the host.
 2. On the tunnel, go to **Routes → Add route → Published application**: `reader` / `example.com`, service
    `http://localhost:3950`. This creates the `reader` CNAME in DNS; don't add a DNS record by hand (a record
    without the route only gives errors).
@@ -55,7 +55,7 @@ or delete the public hostname in the dashboard.
   this, and the reader asks again.
 - Uploads are limited by the server's 20 MB (Cloudflare Free allows 100 MB).
 
-**The VM** (`ElvenReader-Pilot`): 12 vCPU, 24 GB, 200 GB on `E:\Hyper-V\ElvenReader-Pilot`, starts and stops with
+**The VM** (`ElvenReader`): 12 vCPU, 24 GB, 200 GB on `E:\Hyper-V\ElvenReader`, starts and stops with
 the PC. Network: an internal switch `ElvenReader-NAT` (host 192.168.250.1, VM 192.168.250.10, NAT
 192.168.250.0/24). The host forwards `0.0.0.0:3950` to the VM and `192.168.250.1:9292` to the 170HX
 (`netsh interface portproxy show v4tov4`); a host firewall rule lets only the VM reach that port.
@@ -65,11 +65,11 @@ uv and its Pythons in `C:\Tools\uv`, ffmpeg in `C:\Tools\ffmpeg` (both on the ma
 standard user `elvenreader` from the scheduled task "ElvenReader server" at startup: nobody signs in. Its
 `llm_remote_url` is `http://192.168.250.1:9292/v1`.
 
-**Credentials**: `guest-credential.xml` (the VM's admin, `erpilot`) and `service-credential.xml` (`elvenreader`)
-in `E:\Hyper-V\ElvenReader-Pilot`, encrypted for the host user who made them (DPAPI). Never in the repo.
+**Credentials**: `guest-credential.xml` (the VM's admin, `eradmin`) and `service-credential.xml` (`elvenreader`)
+in `E:\Hyper-V\ElvenReader`, encrypted for the host user who made them (DPAPI). Never in the repo.
 
-**Maintenance**: Hyper-V Manager → Connect (sign in as `ER-PILOT\erpilot`), or
-`Enter-PSSession -VMName ElvenReader-Pilot -Credential (Import-Clixml E:\Hyper-V\ElvenReader-Pilot\guest-credential.xml)`.
+**Maintenance**: Hyper-V Manager → Connect (sign in as `ELVENREADER\eradmin`), or
+`Enter-PSSession -VMName ElvenReader -Credential (Import-Clixml E:\Hyper-V\ElvenReader\guest-credential.xml)`.
 After a host NVIDIA driver update, copy the new `nv_dispig.inf_amd64_*` folder into the VM's
 `C:\Windows\System32\HostDriverStore\FileRepository` (and the `nv*` files of System32) and restart the VM. After
 changing `server\engine-locks\`, run `setup-engines.ps1` in the VM.

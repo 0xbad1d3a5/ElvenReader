@@ -1,12 +1,12 @@
-# ElvenReader GPU-P pilot: builds the VM. Run elevated after Hyper-V is enabled and the PC restarted.
+# Builds the ElvenReader VM (GPU-P). Run elevated after Hyper-V is enabled and the PC restarted.
 # Windows is applied straight onto the VHDX (no installer UI), the host's NVIDIA driver is copied in the way GPU-P
 # needs (HostDriverStore), and an unattend file makes a local account and skips OOBE. Logs to build-vm.log.
 $ErrorActionPreference = "Stop"
-$Dir   = "E:\Hyper-V\ElvenReader-Pilot"
-$Name  = "ElvenReader-Pilot"
+$Dir   = "E:\Hyper-V\ElvenReader"
+$Name  = "ElvenReader"
 $Iso   = Join-Path $Dir "Win11_26H2_x64_en-us.iso"
 $Vhdx  = Join-Path $Dir "$Name.vhdx"
-$User  = "erpilot"
+$User  = "eradmin"
 $NvDir = "nv_dispig.inf_amd64_cc526ccc3287f5cd"   # the RTX 5080's driver package (oem57.inf, 32.0.16.1088)
 Start-Transcript -Path (Join-Path $Dir "build-vm.log") -Force | Out-Null
 try {
@@ -58,13 +58,14 @@ try {
         if (-not (Test-Path "$W\Windows\SysWOW64\$($_.Name)")) { Copy-Item $_.FullName "$W\Windows\SysWOW64\" }
     }
 
-    # Unattended first boot: computer name, a local admin, no OOBE, sign in automatically a few times (pilot only).
+    # Unattended first boot: computer name, a local admin, no OOBE, sign in automatically a few times (setup only:
+    # afterwards delete C:\Windows\Panther\unattend.xml, which holds the password, and turn auto-logon off).
     $u = @"
 <?xml version="1.0" encoding="utf-8"?>
 <unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
   <settings pass="specialize">
     <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
-      <ComputerName>ER-PILOT</ComputerName>
+      <ComputerName>ELVENREADER</ComputerName>
       <TimeZone>Pacific Standard Time</TimeZone>
     </component>
   </settings>
@@ -106,7 +107,7 @@ try {
     Set-VMKeyProtector -VMName $Name -NewLocalKeyProtector
     Enable-VMTPM -VMName $Name
     Add-VMGpuPartitionAdapter -VMName $Name
-    Enable-VMIntegrationService -VMName $Name -Name "Guest Service Interface"   # pilot only: copy files in
+    Enable-VMIntegrationService -VMName $Name -Name "Guest Service Interface"   # copies files in (deploy.ps1 uses it)
     "GPU partition:"; Get-VMGpuPartitionAdapter -VMName $Name | Format-List | Out-String
     Start-VM -Name $Name
     "STARTED"

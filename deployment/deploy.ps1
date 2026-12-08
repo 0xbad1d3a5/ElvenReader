@@ -3,10 +3,10 @@
 # brought up to date and the server restarted. Run from an elevated PowerShell (or as a member of Hyper-V
 # Administrators). Engine environments are not touched: after changing engine-locks\, run setup-engines.ps1 in the VM.
 #   .\deploy.ps1
-#   .\deploy.ps1 -VMName ElvenReader-Pilot -Credential E:\Hyper-V\ElvenReader-Pilot\guest-credential.xml
+#   .\deploy.ps1 -VMName ElvenReader -Credential E:\Hyper-V\ElvenReader\guest-credential.xml
 param(
-    [string]$VMName = "ElvenReader-Pilot",
-    [string]$Credential = "E:\Hyper-V\ElvenReader-Pilot\guest-credential.xml",
+    [string]$VMName = "ElvenReader",
+    [string]$Credential = "E:\Hyper-V\ElvenReader\guest-credential.xml",
     [int]$WaitSeconds = 600
 )
 $ErrorActionPreference = "Stop"
