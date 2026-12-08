@@ -13,6 +13,8 @@ VM ──> 192.168.250.1:9292 ── port forward ──> 10.8.0.4:9292 (170HX, 
 | `deploy.ps1` | Copies this working tree's code (no `.git`, `deployment\`, data or models) into `C:\ElvenReader` in the VM, replacing only the files that differ. The site stays up unless the change needs a restart: the page (`web\`) and files outside the server package go live at once (open pages offer to reload), while Python code or `pyproject.toml` restarts the server (10–30 s down, then the speech model reloads; `pyproject.toml` also reinstalls its environment). `-Restart` forces one. Run elevated. |
 | `build-vm.ps1` | How the VM was made: Windows 11 Pro applied from the official ISO onto a VHDX, the host's NVIDIA driver copied in for GPU-P, an unattended local account, Gen 2 + Secure Boot + vTPM, a GPU partition. Edit the paths and `$NvDir` (the driver folder under `DriverStore\FileRepository`) first. |
 | `wg-watchdog.ps1`, `install-watchdog.ps1` | Keep the 170HX tunnel up: a SYSTEM task at boot and every 5 minutes restarts or reinstalls it, removing adapters a crash left behind (what took it down on Nov 20, 2026). |
+| `gpu-driver-sync.ps1`, `install-gpu-driver-sync.ps1` | Keep the VM's GPU driver matching the host's: a SYSTEM task at boot and every 30 minutes. After a host NVIDIA driver update it shuts the VM down, copies the new driver package and NVIDIA's libraries into its disk offline, and starts it again (`-DryRun` only reports). Log: `C:\ProgramData\ElvenReaderGpuSync\gpu-driver-sync.log`. |
+| `configure-guest.ps1`, `cloudflared-update.ps1` | Make the VM look after itself: Windows Update installs and restarts at 03:00 only and never installs drivers; cloudflared (which doesn't update itself on Windows) is updated daily at 04:30 to Cloudflare's latest signed release, when there is one. Log in the VM: `C:\ProgramData\ElvenReaderMaint\cloudflared-update.log`. |
 | `install-cloudflared.ps1`, `check-public.ps1` | Put the site on the internet through a Cloudflare Tunnel (below), and check it from outside. |
 
 ## Public access: https://reader.example.com
@@ -68,8 +70,18 @@ standard user `elvenreader` from the scheduled task "ElvenReader server" at star
 **Credentials**: `guest-credential.xml` (the VM's admin, `eradmin`) and `service-credential.xml` (`elvenreader`)
 in `E:\Hyper-V\ElvenReader`, encrypted for the host user who made them (DPAPI). Never in the repo.
 
+**Unattended:** nothing needs anyone signed in or watching.
+- The PC never sleeps on AC power. The VM starts and stops with it, and the server and `cloudflared` start in the VM
+  at boot (the server task restarts it if it stops; the service restarts itself if it fails).
+- HTTPS: Cloudflare's edge certificate, renewed by Cloudflare. The home's changing IP doesn't matter (the tunnel
+  dials out).
+- The 170HX tunnel: the watchdog task. The host's NVIDIA driver updates: the GPU driver sync task.
+- Updates: the VM's Windows at 03:00, cloudflared at 04:30. The PC's own Windows Update restarts it when Windows
+  decides; set its active hours to keep that to the night.
+- Not automatic: the server's code (`deploy.ps1`), the engines (`setup-engines.ps1`), and backups of
+  `server\data` in the VM (books, voices, settings).
+
 **Maintenance**: Hyper-V Manager → Connect (sign in as `ELVENREADER\eradmin`), or
 `Enter-PSSession -VMName ElvenReader -Credential (Import-Clixml E:\Hyper-V\ElvenReader\guest-credential.xml)`.
-After a host NVIDIA driver update, copy the new `nv_dispig.inf_amd64_*` folder into the VM's
-`C:\Windows\System32\HostDriverStore\FileRepository` (and the `nv*` files of System32) and restart the VM. After
+A host NVIDIA driver update is copied into the VM by the GPU driver sync task (above). After
 changing `server\engine-locks\`, run `setup-engines.ps1` in the VM.

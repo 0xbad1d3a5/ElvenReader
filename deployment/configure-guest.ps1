@@ -1,0 +1,44 @@
+# Makes the VM look after itself: Windows Update installs and restarts at night only and never installs drivers
+# (an NVIDIA driver from Windows Update would replace the GPU-P one), and cloudflared updates itself
+# (cloudflared-update.ps1, daily 04:30). Run elevated on the host; safe to run again.
+param(
+    [string]$VMName = "ElvenReader",
+    [string]$Credential = "E:\Hyper-V\ElvenReader\guest-credential.xml",
+    [int]$UpdateHour = 3
+)
+$ErrorActionPreference = "Stop"
+$cred = Import-Clixml $Credential
+Copy-VMFile -Name $VMName -SourcePath (Join-Path $PSScriptRoot "cloudflared-update.ps1") -DestinationPath "C:\Transfer\cloudflared-update.ps1" `
+    -CreateFullPath -FileSource Host -Force
+
+Invoke-Command -VMName $VMName -Credential $cred -ArgumentList $UpdateHour -ScriptBlock {
+    param($hour)
+    $ErrorActionPreference = "Stop"
+    $wu = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate"
+    New-Item "$wu\AU" -Force | Out-Null
+    Set-ItemProperty $wu ExcludeWUDriversInQualityUpdate 1 -Type DWord
+    # Restarts only outside 05:00-23:00, and updates are installed (then restarted) at $hour every night.
+    Set-ItemProperty $wu SetActiveHours 1 -Type DWord
+    Set-ItemProperty $wu ActiveHoursStart 5 -Type DWord
+    Set-ItemProperty $wu ActiveHoursEnd 23 -Type DWord
+    Set-ItemProperty "$wu\AU" NoAutoUpdate 0 -Type DWord
+    Set-ItemProperty "$wu\AU" AUOptions 4 -Type DWord
+    Set-ItemProperty "$wu\AU" ScheduledInstallDay 0 -Type DWord
+    Set-ItemProperty "$wu\AU" ScheduledInstallTime $hour -Type DWord
+    "Windows Update: drivers excluded; installs and restarts at ${hour}:00 (never 05:00-23:00)"
+
+    # The updater runs as SYSTEM, so it lives where only administrators and SYSTEM can change it.
+    $dir = "C:\Program Files\ElvenReaderMaint"
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    icacls $dir /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" /Q | Out-Null
+    Move-Item C:\Transfer\cloudflared-update.ps1 "$dir\cloudflared-update.ps1" -Force
+    icacls "$dir\*" /reset /Q | Out-Null
+    $action = New-ScheduledTaskAction -Execute "powershell.exe" `
+        -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$dir\cloudflared-update.ps1`""
+    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 20) -StartWhenAvailable -MultipleInstances IgnoreNew
+    Register-ScheduledTask -TaskName "cloudflared update" -Action $action -Trigger (New-ScheduledTaskTrigger -Daily -At "04:30") `
+        -Settings $settings -Principal (New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest) `
+        -Description "Updates cloudflared (the ElvenReader tunnel) to Cloudflare's latest signed release." -Force | Out-Null
+    "cloudflared update task: daily 04:30"
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$dir\cloudflared-update.ps1" -Check
+} | Write-Host
