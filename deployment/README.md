@@ -113,7 +113,7 @@ changing `server\engine-locks\`, run `setup-engines.ps1` in the VM.
 | Service `cloudflared` | The tunnel to Cloudflare; token in `C:\ProgramData\cloudflared\token`; restarts itself on failure |
 | Task "cloudflared update" | SYSTEM, daily 04:30; `C:\Program Files\ElvenReaderMaint`; log `C:\ProgramData\ElvenReaderMaint` |
 | Windows Update policy | Installs and restarts at 03:00, never 05:00-23:00; no drivers |
-| `C:\ElvenReader` | Code (from `deploy.ps1`), `server\data` (books, voices, users, settings: about 10 GB), `models` (about 32 GB: weights, VoxCPM2 and Qwen3-TTS environments, Whisper) |
+| `C:\ElvenReader` | Code (from `deploy.ps1`), `server\data` (books, voices, users, settings: about 10 GB), `models` (about 43 GB: weights, VoxCPM2, Qwen3-TTS and OmniVoice environments, Whisper) |
 | `C:\Tools` | uv (and its Pythons) and ffmpeg, on the machine PATH |
 | Firewall rule | "ElvenReader from host" inbound |
 
