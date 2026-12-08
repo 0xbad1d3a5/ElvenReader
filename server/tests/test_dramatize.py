@@ -270,6 +270,8 @@ async def test_a_failed_analysis_is_tried_again_until_it_is_done(aiohttp_client,
         assert s["status"] != "error", s
         if "trying again" in s["detail"]:
             waiting.append(s)
+            cur = (await (await c.get("/api/queue", headers=AUTH)).json())["current"]
+            assert cur["failed"] >= 1 and cur["elapsed_s"] >= 0 and "No local LLM" in cur["last_failure"], cur
         if s["status"] == "done":
             break
         await asyncio.sleep(0.05)

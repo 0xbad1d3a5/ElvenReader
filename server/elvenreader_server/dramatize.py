@@ -1698,6 +1698,8 @@ class RemoteLlm:
         self.schema_in_prompt = False
         self.busy_since: float | None = None  # a request in flight (the banner)
         self.inflight = 0
+        self.failures = 0  # requests that failed and were asked again (Analyzer.job_stats counts a job's)
+        self.last_failure: tuple[float, str] | None = None  # (time.time(), why)
 
     @property
     def url(self) -> str:
@@ -1716,6 +1718,8 @@ class RemoteLlm:
                 nonlocal waits
                 delay = min(REMOTE_RETRY_MAX_S, REMOTE_RETRY_FIRST_S * 2 ** waits)
                 waits += 1
+                self.failures += 1
+                self.last_failure = (time.time(), why)
                 logger.warning("%s; asking again in %.0f s", why, delay)
                 await asyncio.sleep(delay)
 
@@ -2359,6 +2363,11 @@ class Analyzer:
         self.current: str | None = None
         self.job: asyncio.Task | None = None  # the current book's analysis
         self._interrupt: str | None = None  # "next" or "bottom": where the interrupted book goes
+        # The current job, for the Queue page (job_stats): when it started, and the failures before it.
+        self.job_started: float | None = None
+        self.job_failures = 0  # analyses started again (_attempt)
+        self.job_last_failure: tuple[float, str] | None = None
+        self._failures_before = 0  # self.llm.remote.failures when the job started
         # Background GPU work while the site is idle runs one thing at a time (an LLM step, or a book's
         # automatic casting), so the LLM and the voice designer don't keep evicting each other.
         self.background = asyncio.Lock()
@@ -2423,6 +2432,20 @@ class Analyzer:
         earlier = [b for b in self.queue.items if self._is_earlier(b, book_id)]
         return min(earlier, key=lambda b: self._volume(b)[1]) if earlier else book_id
 
+    def job_stats(self) -> dict:
+        """How long the current analysis has been running (since it last started: a restart or "analyse now"
+        starts it again), and how many of its requests failed and were tried again, with the last reason."""
+        if self.job_started is None or self.current is None:
+            return {}
+        remote = self.llm.remote
+        last = max(filter(None, [self.job_last_failure,
+                                 remote.last_failure if remote.failures > self._failures_before else None]),
+                   default=None)
+        now = time.time()
+        return {"elapsed_s": round(now - self.job_started),
+                "failed": self.job_failures + remote.failures - self._failures_before,
+                **({"last_failure": last[1][:300], "last_failure_ago_s": round(now - last[0])} if last else {})}
+
     async def _attempt(self, session, book_id: str) -> None:
         """Analyse a book until it's done: an analysis is never given up on. Whatever stops it (the analysis server
         down or answering nonsense, a bug) is logged, and it starts again where it stopped (the passages done are
@@ -2435,6 +2458,8 @@ class Analyzer:
             except Exception as exc:  # noqa: BLE001
                 delay = min(REMOTE_RETRY_MAX_S, REMOTE_RETRY_FIRST_S * 2 ** tries)
                 tries += 1
+                self.job_failures += 1
+                self.job_last_failure = (time.time(), str(exc) or type(exc).__name__)
                 logger.exception("analysis of %s failed; trying again in %.0f s", book_id, delay)
                 async with self.store.lock(book_id):
                     s = self.store.script(book_id)
@@ -2463,6 +2488,8 @@ class Analyzer:
                 self.current = book_id
                 self.queue.set_current(book_id)
                 self._interrupt = None
+                self.job_started, self.job_failures, self.job_last_failure = time.time(), 0, None
+                self._failures_before = self.llm.remote.failures
                 try:
                     self.job = asyncio.ensure_future(self._attempt(session, book_id))
                     await self.job
@@ -3500,7 +3527,7 @@ def _queue_json(app: web.Application, hidden: set[str] = frozenset()) -> dict:
 
     casting = [b for b in store.ids() if store.script(b).get("status") == "casting" and b not in hidden]
     current = analyzer.current if analyzer.current not in hidden else None
-    return {"current": item(current) if current else None,
+    return {"current": {**item(current), **analyzer.job_stats()} if current else None,
             "queued": [item(b) for b in analyzer.queue.items if b not in hidden],
             "casting": [item(b) for b in casting]}
 

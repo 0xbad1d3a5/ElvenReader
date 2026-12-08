@@ -1442,6 +1442,8 @@ async function queueView() {
     "Your books show how their analysis is going in your library.")); return; }
   let timer = null, dragging = null, paint = () => {};
   const minutes = (words) => Math.max(1, Math.round((words || 0) / 1800));  // ~1,800 words a minute with the whole GPU
+  const duration = (s) => s < 60 ? `${Math.round(s)} s` : s < 3600 ? `${Math.floor(s / 60)} min`
+    : `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min`;
   const cover = (b) => {
     const el = h("div", { class: "qcover" });
     paint(b, el);
@@ -1502,7 +1504,12 @@ async function queueView() {
       cur ? h("div", { class: "qrow now" }, cover(cur),
         h("div", { class: "qinfo" }, h("a", { href: `/books/${cur.id}`, class: "qtitle" }, cur.title),
           h("div", { class: "bar" }, h("div", { style: { width: Math.round((cur.progress || 0) * 100) + "%" } })),
-          h("div", { class: "small muted" }, `${Math.round((cur.progress || 0) * 100)}% \u00b7 ${cur.detail || ""}`)),
+          h("div", { class: "small muted" }, `${Math.round((cur.progress || 0) * 100)}% \u00b7 ${cur.detail || ""}`),
+          cur.elapsed_s != null ? h("div", { class: "small muted", title: cur.last_failure || "" },
+            `Running for ${duration(cur.elapsed_s)} \u00b7 ` + (cur.failed
+              ? `${cur.failed} failed request${cur.failed === 1 ? "" : "s"} (tried again; the last ${duration(cur.last_failure_ago_s)} ago` +
+                `${cur.last_failure ? ": " + cur.last_failure.slice(0, 120) : ""})`
+              : "no failed requests")) : null),
         q.queued.length ? h("span", { class: "qbtns" }, toBottom(cur, true)) : null)
         : h("p", { class: "small muted" }, "Nothing."),
       h("h3", {}, `Next up (${q.queued.length})`),
