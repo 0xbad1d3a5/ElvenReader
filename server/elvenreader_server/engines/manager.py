@@ -7,16 +7,24 @@ served one at a time per slot, the most urgent first (RankedLock: with several p
 someone needs next goes before others' read-ahead), then in arrival order. When a client goes away mid-sentence,
 the worker is told to cancel and the manager waits for it to acknowledge
 before serving the next request, so frames never get mixed up.
+
+Workers outlive the server. Each listens on 127.0.0.1 (a port and secret only the manager knows, kept in
+`state_dir`/workers.json); a restarted server takes over the worker still holding its slot's model when it is the
+same engine, options and engine code, instead of loading the model again (a deploy of the website costs no load).
+Workers nothing takes over once the server is up are stopped (drop_orphans).
 """
 from __future__ import annotations
 
 import asyncio
 import collections
 import contextlib
+import hashlib
 import itertools
 import json
 import logging
 import os
+import secrets
+import socket
 import sys
 import time
 import uuid
@@ -30,6 +38,17 @@ from .registry import EngineSpec
 logger = logging.getLogger("elvenreader.engines")
 
 SERVER_ROOT = Path(__file__).resolve().parent.parent.parent
+
+
+def _code_version() -> str:
+    """The engine code (this package): a worker running older code is replaced rather than taken over."""
+    h = hashlib.sha256()
+    for f in sorted(Path(__file__).parent.glob("*.py")):
+        h.update(f.name.encode() + f.read_bytes())
+    return h.hexdigest()[:16]
+
+
+CODE_VERSION = _code_version()
 
 
 class EngineError(Exception):
@@ -86,24 +105,28 @@ class EngineStats:
 
 
 class _Worker:
-    def __init__(self, spec: EngineSpec, proc: asyncio.subprocess.Process):
+    """The manager's connection to a worker process (one it started, or one it took over after a restart)."""
+
+    def __init__(self, spec: EngineSpec, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, pid: int,
+                 proc: asyncio.subprocess.Process | None = None, log_path: Path | None = None):
         self.spec = spec
-        self.proc = proc
+        self.reader, self.writer = reader, writer
+        self.pid = pid
+        self.proc = proc  # None for a worker taken over from before a restart
+        self.log_path = log_path
         self.queues: dict[str, asyncio.Queue] = {}
         self.control: asyncio.Queue = asyncio.Queue()
         self.alive = True
         self.parked = False  # moved to system RAM for something else on the GPU (park/unpark)
         self.sample_rate = 24000
-        self.stderr_tail: collections.deque[str] = collections.deque(maxlen=40)
-        self.tasks = [
-            asyncio.ensure_future(self._read_stdout()),
-            asyncio.ensure_future(self._read_stderr()),
-        ]
+        self.taken_over = False  # from before a restart, model already loaded (not a load to time)
+        self.stopping = False
+        self.tasks = [asyncio.ensure_future(self._read_frames())]
 
-    async def _read_stdout(self) -> None:
+    async def _read_frames(self) -> None:
         try:
             while True:
-                body = await protocol.read_frame_async(self.proc.stdout)
+                body = await protocol.read_frame_async(self.reader)
                 if body is None:
                     break
                 kind, msg = protocol.decode(body)
@@ -117,28 +140,19 @@ class _Worker:
                 q = self.queues.get(rid) if rid else None
                 (q or self.control).put_nowait(("json", msg))
         except Exception as exc:  # noqa: BLE001
-            logger.warning("%s worker stream broke: %s", self.spec.id, exc)
+            if not self.stopping:  # a worker asked to shut down resets its connection as it exits
+                logger.warning("%s worker stream broke: %s", self.spec.id, exc)
         finally:
             self.alive = False
             for q in [*self.queues.values(), self.control]:
                 q.put_nowait(("exit", None))
 
-    async def _read_stderr(self) -> None:
-        while True:
-            line = await self.proc.stderr.readline()
-            if not line:
-                return
-            text = line.decode("utf-8", "replace").rstrip()
-            if text:
-                self.stderr_tail.append(text)
-                logger.debug("[%s] %s", self.spec.id, text)
-
     async def send(self, obj: dict) -> None:
-        if not self.alive or self.proc.stdin is None:
+        if not self.alive:
             raise EngineError(f"{self.spec.label} worker is not running", 503)
         try:
-            self.proc.stdin.write(protocol.encode_json(obj))
-            await self.proc.stdin.drain()
+            self.writer.write(protocol.encode_json(obj))
+            await self.writer.drain()
         except (ConnectionError, OSError) as exc:
             self.alive = False
             raise EngineError(f"{self.spec.label} worker died", 503) from exc
@@ -157,20 +171,63 @@ class _Worker:
                 return msg
 
     def crash_detail(self) -> str:
-        tail = [l for l in self.stderr_tail if l.strip()][-3:]
+        tail = [l for l in _log_tail(self.log_path) if l.strip()][-3:]
         return f"{self.spec.label} worker exited" + (": " + " | ".join(tail) if tail else "")
 
     async def stop(self) -> None:
-        if self.proc.returncode is None:
+        """Ends the worker: asked to shut down, killed if it doesn't within 10 s."""
+        self.stopping = True
+        if self.alive:
             try:
                 await self.send({"op": "shutdown"})
-                await asyncio.wait_for(self.proc.wait(), 10)
+                await asyncio.wait_for(asyncio.shield(self.tasks[0]), 10)
             except (EngineError, asyncio.TimeoutError):
-                self.proc.kill()
-                await self.proc.wait()
+                _kill(self.pid, self.proc)
+        if self.proc is not None and self.proc.returncode is None:
+            try:
+                await asyncio.wait_for(self.proc.wait(), 10)
+            except asyncio.TimeoutError:
+                _kill(self.pid, self.proc)
         self.alive = False
+        self.writer.close()
         for t in self.tasks:
             t.cancel()
+
+
+def _log_tail(path: Path | None, lines: int = 40) -> list[str]:
+    if path is None or not path.exists():
+        return []
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(0, f.seek(0, 2) - 16384))
+            return f.read().decode("utf-8", "replace").splitlines()[-lines:]
+    except OSError:
+        return []
+
+
+def _kill(pid: int, proc: asyncio.subprocess.Process | None = None) -> None:
+    try:
+        if proc is not None:
+            proc.kill()
+        else:  # a worker from before a restart, known to be ours (it answered with our secret)
+            import signal
+
+            os.kill(pid, signal.SIGTERM)  # TerminateProcess on Windows
+    except (OSError, ProcessLookupError):
+        pass
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+async def _connect(port: int, secret: str, timeout: float = 5.0):
+    reader, writer = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", port, limit=2 ** 26), timeout)
+    writer.write(protocol.encode_json({"secret": secret}))
+    await writer.drain()
+    return reader, writer
 
 
 class RankedLock:
@@ -264,9 +321,20 @@ class EngineManager:
         designer_idle_s: float = 180.0,
         park_speech: bool = True,
         load_times_path: Path | None = None,
+        state_dir: Path | None = None,
     ):
         self.specs = specs
         self.models_dir = Path(models_dir)
+        # Where the workers' records (workers.json: their ports and secrets) and logs are kept; without it, workers
+        # still run apart from the server but aren't taken over after a restart.
+        self.state_dir = Path(state_dir) if state_dir else None
+        self._records: dict[str, dict] = {}
+        if self.state_dir and (self.state_dir / "workers.json").exists():
+            try:
+                self._records = json.loads((self.state_dir / "workers.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                self._records = {}
+        self._adoptable = dict(self._records)  # from before this server started: taken over, or stopped
         self.options = options or {}
         self.load_timeout_s = load_timeout_s
         self.synth_timeout_s = synth_timeout_s
@@ -374,36 +442,113 @@ class EngineManager:
 
     # -- worker lifecycle ----------------------------------------------------
 
-    async def _start(self, spec: EngineSpec, extra: dict | None = None) -> _Worker:
+    def _save_records(self) -> None:
+        if self.state_dir:
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+            (self.state_dir / "workers.json").write_text(json.dumps(self._records, indent=1), encoding="utf-8")
+
+    async def _take_over(self, slot: str, spec: EngineSpec, identity: dict) -> _Worker | None:
+        """The worker from before this server started that holds this slot's model, when it's the same engine,
+        options and engine code (and answers): connected to, with its model still loaded. Otherwise it is stopped."""
+        rec = self._adoptable.pop(slot, None)
+        if rec is None:
+            return None
+        try:
+            reader, writer = await _connect(rec["port"], rec["secret"])
+        except (OSError, asyncio.TimeoutError):
+            return None  # it's gone
+        worker = _Worker(spec, reader, writer, rec["pid"], log_path=Path(rec["log"]) if rec.get("log") else None)
+        if {k: rec.get(k) for k in identity} != identity:
+            logger.info("stopping the %s worker from before the restart (%s changed)", rec.get("engine"),
+                        ", ".join(k for k in identity if rec.get(k) != identity[k]))
+            await worker.stop()
+            return None
+        try:
+            hello = await worker.expect_control({"hello"}, 10)
+            await worker.send({"op": "load"})
+            loaded = await worker.expect_control({"loaded"}, self.load_timeout_s)
+        except EngineError:
+            await worker.stop()
+            return None
+        worker.sample_rate = int(loaded.get("sample_rate") or 24000)
+        worker.taken_over = True
+        logger.info("%s: took over the worker still running from before the restart (pid %s, %s)", spec.label,
+                    rec["pid"], "model loaded" if hello.get("loaded") else "loaded it now")
+        self._records[slot] = rec
+        self._save_records()
+        return worker
+
+    async def drop_orphans(self) -> None:
+        """Stop the workers from before this server started that nothing took over (another engine now, or a
+        voice designer that was loaded at the restart), so they don't hold the GPU."""
+        for slot, rec in list(self._adoptable.items()):
+            self._adoptable.pop(slot, None)
+            try:
+                reader, writer = await _connect(rec["port"], rec["secret"])
+            except (OSError, asyncio.TimeoutError):
+                continue
+            spec = self.specs.get(rec.get("engine")) or next(iter(self.specs.values()))
+            logger.info("stopping the %s worker from before the restart (not needed now)", rec.get("engine"))
+            await _Worker(spec, reader, writer, rec["pid"]).stop()
+            if self._records.get(slot) is rec:
+                del self._records[slot]
+        self._save_records()
+
+    async def _start(self, spec: EngineSpec, extra: dict | None = None, slot: str = "main") -> _Worker:
         python = spec.python(self.models_dir)
         if not python.exists():
             raise EngineError(
                 f"{spec.label} is not installed (missing {python}). Run setup-engines.ps1 {spec.id}.", 503
             )
         options = {**spec.defaults, **self.options.get(spec.id, {}), **(extra or {})}
+        identity = {"engine": spec.id, "options": options, "code": CODE_VERSION, "python": str(python)}
+        t0 = time.perf_counter()
+        if (taken := await self._take_over(slot, spec, identity)) is not None:
+            return taken
         env = dict(os.environ)
         env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(SERVER_ROOT), env.get("PYTHONPATH")]))
         env["PYTHONUNBUFFERED"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
         cwd = self.models_dir / "work" / spec.id
         cwd.mkdir(parents=True, exist_ok=True)
+        port, secret = _free_port(), secrets.token_hex(16)
         args = [
             str(python), "-m", "elvenreader_server.engines.worker",
             "--module", spec.module,
             "--options", json.dumps(options),
             "--models-dir", str(self.models_dir),
+            "--port", str(port),
         ]
+        logs = self.state_dir or cwd
+        logs.mkdir(parents=True, exist_ok=True)
+        log_path = logs / f"worker-{slot}.log"
+        ready = logs / f"worker-{slot}.ready"
+        ready.unlink(missing_ok=True)
         flags = 0x08000000 if sys.platform == "win32" else 0  # CREATE_NO_WINDOW
-        proc = await asyncio.create_subprocess_exec(
-            *args,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            cwd=str(cwd),
-            env=env,
-            creationflags=flags,
-        )
-        worker = _Worker(spec, proc)
+        with open(log_path, "ab") as log:
+            log.write(f"\n--- {time.strftime('%Y-%m-%d %H:%M:%S')} starting {spec.id}\n".encode())
+            proc = await asyncio.create_subprocess_exec(
+                *args, "--secret", secret, "--ready", str(ready),
+                stdin=asyncio.subprocess.DEVNULL, stdout=log, stderr=log,
+                cwd=str(cwd), env=env, creationflags=flags,
+            )
+        # The worker listens once Python has started (a moment; longer on a cold disk), then says so with `ready`:
+        # connecting before that is slow to fail on Windows.
+        end = time.monotonic() + 120
+        while not ready.exists():
+            if proc.returncode is not None or time.monotonic() > end:
+                if proc.returncode is None:
+                    proc.kill()
+                tail = [l for l in _log_tail(log_path) if l.strip()][-3:]
+                raise EngineError(f"{spec.label} worker didn't start" + (": " + " | ".join(tail) if tail else ""), 503)
+            await asyncio.sleep(0.02)
+        ready.unlink(missing_ok=True)
+        try:
+            reader, writer = await _connect(port, secret)
+        except (OSError, asyncio.TimeoutError) as exc:
+            proc.kill()
+            raise EngineError(f"{spec.label} worker can't be reached: {exc}", 503) from exc
+        worker = _Worker(spec, reader, writer, proc.pid, proc=proc, log_path=log_path)
         try:
             await worker.expect_control({"hello"}, 120)
             t0 = time.perf_counter()
@@ -412,6 +557,8 @@ class EngineManager:
         except BaseException:
             await worker.stop()
             raise
+        self._records[slot] = {**identity, "pid": proc.pid, "port": port, "secret": secret, "log": str(log_path)}
+        self._save_records()
         worker.sample_rate = int(loaded.get("sample_rate") or 24000)
         if not extra:  # the designer's numbers would mislead (it loads only part of the model)
             self.stats[spec.id].load_s = round(time.perf_counter() - t0, 1)
@@ -443,7 +590,7 @@ class EngineManager:
         slot.state, slot.detail, slot.loading = "loading", f"Loading {spec.label}", spec.id
         slot.since = time.monotonic()
         try:
-            slot.worker = await self._start(spec, extra)
+            slot.worker = await self._start(spec, extra, slot.name)
         except EngineError as exc:
             slot.state, slot.detail = "error", exc.detail
             raise
@@ -453,7 +600,8 @@ class EngineManager:
             raise
         finally:
             slot.loading = None
-        self._remember_load("design" if slot is self._design else "main", spec.id, time.monotonic() - slot.since)
+        if not slot.worker.taken_over:
+            self._remember_load("design" if slot is self._design else "main", spec.id, time.monotonic() - slot.since)
         slot.state, slot.detail = "ready", ""
         return slot.worker
 
@@ -475,6 +623,8 @@ class EngineManager:
             await slot.worker.stop()
             slot.worker = None
             slot.state = "idle"
+        if self._records.pop(slot.name, None) is not None:
+            self._save_records()
 
     async def _park_or_stop(self, slot: _Slot) -> None:
         """Free the GPU: the worker moves its model to system RAM when its engine can (BaseEngine.park), so

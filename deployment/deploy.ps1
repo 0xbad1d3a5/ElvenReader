@@ -2,8 +2,9 @@
 # (server\data), models and environments. Only files that differ are replaced, and the site stays up unless the change needs a restart:
 #   - the page (server\elvenreader_server\web\) and files outside the server package (README, scripts, engine-locks, tests) go live
 #     without a restart; open pages show "ElvenReader was updated - tap to reload";
-#   - Python code (server\elvenreader_server\) or server\pyproject.toml restarts the server (about 10-30 s down; the speech model reloads
-#     afterwards). pyproject.toml also reinstalls the server's environment;
+#   - Python code (server\elvenreader_server\) restarts only the server process (about 15-20 s down): the speech model's worker
+#     keeps running and the restarted server takes it over, so no model reload (unless the engine code itself changed). server\
+#     pyproject.toml also reinstalls the server's environment and restarts everything;
 #   - -Restart forces a restart anyway (for instance after changing run-service.ps1).
 # Run from an elevated PowerShell (or as a member of Hyper-V Administrators). Engine environments are not touched: after changing
 # engine-locks\, run setup-engines.ps1 in the VM.
@@ -68,12 +69,16 @@ $result = Invoke-Command -VMName $VMName -Credential $cred -ArgumentList $Restar
     $pip = $changed -contains "server\pyproject.toml" -or -not (Get-ChildItem "$root\server" -Filter "*.egg-info" -Directory)
     $running = (Get-ScheduledTask "ElvenReader server").State -eq "Running"
     $restart = $forceRestart -or $pip -or -not $running -or @(@($changed) + @($removed) | Where-Object { & $code $_ }).Count -gt 0
-
+    # A code change restarts only the server process: run-service.ps1 starts it again 10 s later, and it takes over the
+    # speech model's worker, still loaded (engines\manager.py). Reinstalling its environment, -Restart, or a stopped task
+    # stop everything instead, workers too.
+    $full = $forceRestart -or $pip -or -not $running
     if ($restart -and $running) {
-        Stop-ScheduledTask "ElvenReader server" -ErrorAction SilentlyContinue
-        Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" | Where-Object { $_.CommandLine -match "elvenreader_server" } |
+        if ($full) { Stop-ScheduledTask "ElvenReader server" -ErrorAction SilentlyContinue }
+        Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" | Where-Object {
+            $_.CommandLine -match "elvenreader_server" -and ($full -or $_.CommandLine -notmatch "engines\.worker") } |
             ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-        Start-Sleep 3
+        Start-Sleep 1
     }
     # Each file is copied next to its target (so it inherits the folder's permissions) and renamed over it, so a request never
     # reads half a file.
@@ -97,7 +102,7 @@ $result = Invoke-Command -VMName $VMName -Credential $cred -ArgumentList $Restar
             -Wait -PassThru -NoNewWindow -RedirectStandardError "$root\deploy-pip.log"
         if ($p.ExitCode -ne 0) { Write-Warning "pip install exit $($p.ExitCode) (see $root\deploy-pip.log)" }
     }
-    if ($restart) { Start-ScheduledTask "ElvenReader server" }
+    if ($restart -and $full) { Start-ScheduledTask "ElvenReader server" }
     [pscustomobject]@{ Changed = $changed; Removed = $removed; Restarted = $restart; Pip = $pip; Git = (Test-Path "$root\.git") }
 }
 

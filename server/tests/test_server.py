@@ -434,6 +434,50 @@ async def test_load_times_survive_a_restart_for_the_banner(tmp_path):
     assert json.loads(path.read_text(encoding="utf-8"))["main"]["fake"] == [10.0, 10.0, 10.0]
 
 
+async def test_a_restarted_server_takes_over_the_worker_with_its_model(tmp_path):
+    """A server restart (a deploy) doesn't cost a model load: the worker outlives the server, and the new server
+    takes it over. Not when the engine's options changed (it's replaced), nor a worker nothing needs (stopped)."""
+    from elvenreader_server.engines.manager import AudioChunk
+
+    state = tmp_path / "workers"
+    first = EngineManager(SPECS, tmp_path, state_dir=state)
+    await first.preload("fake")
+    pid = first._main.worker.pid
+    first._main.worker.writer.close()  # the server went away without stopping anything
+    await asyncio.sleep(0.2)
+
+    again = EngineManager(SPECS, tmp_path, state_dir=state)
+    try:
+        await again.preload("fake")
+        assert again._main.worker.pid == pid and again._main.worker.taken_over
+        n = sum([isinstance(ev, AudioChunk) async for ev in again.synthesize("fake", {"text": "a b"})])
+        assert n == 2
+        again._main.worker.writer.close()
+        await asyncio.sleep(0.2)
+    finally:
+        pass
+
+    changed = EngineManager(SPECS, tmp_path, state_dir=state, options={"fake": {"load_delay": 0.01}})
+    try:
+        await changed.preload("fake")
+        assert changed._main.worker.pid != pid and not changed._main.worker.taken_over
+        changed._main.worker.writer.close()
+        await asyncio.sleep(0.2)
+    finally:
+        pass
+    replaced = changed._main.worker.pid
+
+    unused = EngineManager(SPECS, tmp_path, state_dir=state)
+    await unused.drop_orphans()  # nothing took it over (say, the site reads with another model now)
+    assert json.loads((state / "workers.json").read_text(encoding="utf-8")) == {}
+    late = EngineManager(SPECS, tmp_path, state_dir=state)
+    try:
+        await late.preload("fake")
+        assert late._main.worker.pid not in (pid, replaced)
+    finally:
+        await late.close()
+
+
 async def test_design_voice_creates_locked_voice(client):
     r = await client.post("/api/voices/design", json={"engine": "fake", "description": "male, elderly",
                                                       "name": "Old man"}, headers=AUTH)

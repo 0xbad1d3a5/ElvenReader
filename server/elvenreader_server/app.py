@@ -1045,6 +1045,7 @@ def make_app(
         designer_idle_s=cfg.designer_idle_s,
         park_speech=cfg.park_speech_model,
         load_times_path=cfg.data_path / "load-times.json",
+        state_dir=cfg.data_path / "workers",
     )
     app[ENGINES_KEY].resident = app[ENGINES_KEY].resident or cfg.default_engine
     app[ENGINES_KEY].narration = cfg.narration_engine or None
@@ -1069,7 +1070,10 @@ def make_app(
                         await app[ENGINES_KEY].preload_narration(cfg.narration_engine)
                     except EngineError as exc:
                         logger.warning("could not preload %s: %s", cfg.narration_engine, exc.detail)
+                await app[ENGINES_KEY].drop_orphans()  # workers from before the restart nothing took over
             task = asyncio.ensure_future(_preload())
+        else:
+            task = asyncio.ensure_future(app[ENGINES_KEY].drop_orphans())
         yield
         if task is not None:
             task.cancel()

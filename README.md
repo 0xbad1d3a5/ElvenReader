@@ -24,6 +24,14 @@ flowchart LR
 
 The Android app that used to be the reader has been retired (see *The Android app* at the end).
 
+Each model runs in its own **worker process**, which the server talks to over a local connection
+(127.0.0.1, with a secret only the server knows). Workers outlive the server: when the server
+restarts (a code update), the worker keeps its model loaded and the restarted server takes it over
+(the same engine, options and engine code; otherwise it is replaced), so a restart doesn't cost a
+model load. Workers nothing takes over are stopped once the server is up, and a worker that no
+server has connected to for 5 minutes exits on its own. Their records and logs are in
+`data\workers`.
+
 ## Voice models
 
 All five run on an RTX 5080 (16 GB) with PyTorch 2.8 + CUDA 12.8; the standard setup installs only
