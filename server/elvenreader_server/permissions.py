@@ -45,17 +45,36 @@ def is_tester(request: web.Request) -> bool:
 
 
 def can_see(request: web.Request, book_id: str) -> bool:
-    """Whether the user may see a book at all: everyone sees every book, but a tester only their own."""
-    return not is_tester(request) or can_book(request, book_id)
+    """Whether the user may see a book at all. The admin sees everything; a tester only their own books; everyone
+    else every book except those only testers added."""
+    if is_admin(request):
+        return True
+    if is_tester(request):
+        return can_book(request, book_id)
+    return book_id not in hidden_books(request)
+
+
+def _testers(app: web.Application) -> set[str]:
+    from .profiles import all_users
+
+    return {u["id"] for u in all_users(app) if u.get("role") == "tester" and not u.get("owner")}
 
 
 def hidden_books(request: web.Request) -> set[str]:
-    """The books the user may not see (none, unless they're a tester): to leave out of lists."""
-    if not is_tester(request):
+    """The books the user may not see, to leave out of lists: for a tester, everyone else's; for other users, the
+    books only testers added (unless the user added it too); none for the admin."""
+    if is_admin(request):
         return set()
     from .dramatize import DRAMA_STORE_KEY
 
-    return {b for b in request.app[DRAMA_STORE_KEY].ids() if not can_book(request, b)}
+    ids = request.app[DRAMA_STORE_KEY].ids()
+    if is_tester(request):
+        return {b for b in ids if not can_book(request, b)}
+    testers = _testers(request.app)
+    if not testers:
+        return set()
+    me = (_user(request) or {}).get("id")
+    return {b for b in ids if (users := set(book_users(request.app, b))) and users <= testers and me not in users}
 
 
 def book_users(app: web.Application, book_id: str) -> list[str]:
@@ -120,20 +139,18 @@ def _unseen(request: web.Request) -> web.Response | None:
         if not exists and method == "POST" and path == f"/api/books/{book}":
             continue  # adding a new book
         return web.json_response({"error": "No such book"}, status=404)
-    if m := _VOICE.match(path):  # another book's character voice
-        from .app import VOICES_KEY
-        from .voice_edit import visible_usage
+    if m := _VOICE.match(path):  # a character voice of a book they may not see
+        from .voice_edit import hidden_voices
 
-        voice = request.app[VOICES_KEY].get(m.group(1))
-        if voice is not None and voice.source == "character" and voice.id not in visible_usage(request):
+        if m.group(1) in hidden_voices(request):
             return web.json_response({"error": "No such voice"}, status=404)
     return None
 
 
 def check(request: web.Request) -> web.Response | None:
-    """None if the request's user may do this; otherwise the 403 answer (404 for a book a tester may not see)."""
+    """None if the request's user may do this; otherwise the 403 answer (404 for a book they may not see)."""
     path, method = request.path, request.method
-    if is_tester(request) and (unseen := _unseen(request)) is not None:
+    if not is_admin(request) and (unseen := _unseen(request)) is not None:
         return unseen
     if is_admin(request) or method in _READ or path in _ANYONE:
         return None

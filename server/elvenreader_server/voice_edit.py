@@ -163,13 +163,32 @@ def voice_usage(app: web.Application) -> dict[str, list[dict]]:
 
 
 def visible_usage(request: web.Request) -> dict[str, list[dict]]:
-    """voice_usage without the books the user may not see (a tester's view: permissions.hidden_books)."""
+    """voice_usage without the books the user may not see (permissions.hidden_books)."""
     from .permissions import hidden_books
 
     usage, hidden = voice_usage(request.app), hidden_books(request)
     if not hidden:
         return usage
     return {v: kept for v, users in usage.items() if (kept := [u for u in users if u.get("book") not in hidden])}
+
+
+def hidden_voices(request: web.Request) -> set[str]:
+    """Character voices the user may not see: a tester, every one their books don't use; anyone else, those only
+    books they may not see use."""
+    from .permissions import hidden_books, is_tester
+
+    hidden = hidden_books(request)
+    if not hidden:
+        return set()
+    usage, tester = voice_usage(request.app), is_tester(request)
+    out = set()
+    for v in request.app[VOICES_KEY].list():
+        if v.source != "character":
+            continue
+        books = [u["book"] for u in usage.get(v.id, []) if u.get("book")]
+        if not [b for b in books if b not in hidden] and (tester or books):
+            out.add(v.id)
+    return out
 
 
 def details(app: web.Application, voice: Voice, usage: dict | None = None) -> dict:
@@ -505,12 +524,9 @@ async def voice_select_candidate(request: web.Request) -> web.Response:
 
 
 def listing_details(request: web.Request, store: VoiceStore) -> list[dict]:
-    """Every voice with who uses it; for a tester, without the character voices of books they may not see."""
-    from .permissions import is_tester
-
-    usage = visible_usage(request)
-    return [details(request.app, v, usage) for v in store.list()
-            if not (is_tester(request) and v.source == "character" and v.id not in usage)]
+    """Every voice with who uses it, without the character voices the user may not see (hidden_voices)."""
+    usage, hidden = visible_usage(request), hidden_voices(request)
+    return [details(request.app, v, usage) for v in store.list() if v.id not in hidden]
 
 
 def setup(app: web.Application) -> None:

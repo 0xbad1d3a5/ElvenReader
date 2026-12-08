@@ -300,6 +300,7 @@ async def list_series(request: web.Request) -> web.Response:
 
     store = request.app[DRAMA_STORE_KEY]
     hidden = hidden_books(request)
+    hidden_in: set[str] = set()  # series with books the user may not see
     names = {u["id"]: u["name"] for u in all_users(request.app)}
     groups: dict[str, dict] = {}
     for data in request.app[SERIES_KEY].all():
@@ -308,6 +309,7 @@ async def list_series(request: web.Request) -> web.Response:
                                              "voiced": sum(1 for e in chars.values() if e.get("voice")), "volumes": []}
     for book_id in store.ids():
         if book_id in hidden:
+            hidden_in.add(series_slug(series_info(request.app, book_id)["series"]))
             continue
         info = series_info(request.app, book_id)
         g = groups.setdefault(series_slug(info["series"]), {"name": info["series"], "characters": {}, "books": {},
@@ -319,6 +321,8 @@ async def list_series(request: web.Request) -> web.Response:
         g["volumes"].sort(key=lambda b: (b["volume"] or [float("inf")], b["title"]))
     if is_tester(request):  # only the series of their own books
         groups = {k: g for k, g in groups.items() if g["volumes"]}
+    else:  # not a series only books they may not see are in
+        groups = {k: g for k, g in groups.items() if g["volumes"] or k not in hidden_in}
     return web.json_response({"series": sorted(groups.values(), key=lambda g: g["name"].lower())})
 
 

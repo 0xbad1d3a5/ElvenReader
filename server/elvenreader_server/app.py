@@ -347,13 +347,11 @@ async def voices(request: web.Request) -> web.Response:
                                   "default": default.id if default else None})
     include_characters = request.query.get("all") == "1"
     items = [v for v in store.list() if include_characters or v.source != "character"]
-    from .permissions import is_tester
+    if include_characters:  # not the character voices of books the user may not see
+        from .voice_edit import hidden_voices
 
-    if include_characters and is_tester(request):  # only their own books' characters
-        from .voice_edit import visible_usage
-
-        usage = visible_usage(request)
-        items = [v for v in items if v.source != "character" or v.id in usage]
+        hidden = hidden_voices(request)
+        items = [v for v in items if v.id not in hidden]
     return web.json_response({"voices": [v.public() for v in items], "default": default.id if default else None})
 
 
@@ -534,7 +532,9 @@ async def pronunciations(request: web.Request) -> web.Response:
     series = request.query.get("series") or _series_of(request.app, book)
     from .permissions import can_see, hidden_books, is_tester
 
-    if is_tester(request):  # only their own books and those books' series
+    if book and not can_see(request, book):
+        return web.json_response({"error": "No such book"}, status=404)
+    if is_tester(request):  # only their own books' series
         from .dramatize import DRAMA_STORE_KEY
         from .pronunciation import series_key
 

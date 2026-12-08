@@ -2212,6 +2212,14 @@ async def test_a_tester_sees_only_the_books_they_added(drama_client):
     await wait_done(c, "book2")
     assert [b["id"] for b in (await (await c.get("/api/books", headers=TIA)).json())["books"]] == ["book2"]
     assert (await c.get("/api/books/book2/script", headers=TIA)).status == 200
+    # A tester's books are hidden from other users too (not from the admin).
+    sam = await (await c.post("/api/users", json={"name": "Sam"}, headers=AUTH)).json()
+    SAM = {"Authorization": f"Bearer {sam['token']}"}
+    assert [b["id"] for b in (await (await c.get("/api/books", headers=SAM)).json())["books"]] == ["book1"]
+    assert (await c.get("/api/books/book2/script", headers=SAM)).status == 404
+    assert "book2" not in {v["id"] for g in (await (await c.get("/api/series", headers=SAM)).json())["series"]
+                           for v in g["volumes"]}
+    assert {b["id"] for b in (await (await c.get("/api/books", headers=AUTH)).json())["books"]} == {"book1", "book2"}
 
     # No longer a tester: the whole library again. The admin can't be one.
     await c.patch(f"/api/users/{tia['id']}", json={"tester": False}, headers=AUTH)
