@@ -1202,9 +1202,9 @@ async function libraryView() {
              { text: "Sign out", title: "Forget this device's link; open another user's link to switch", run: signOut }]) },
         "\uD83D\uDC64 " + ME.name))),
     h("div", { class: "grid", id: "grid" }, h("p", { class: "muted" }, "Loading\u2026")));
-  let timer = null;
   let siteOpen = false;  // the Site library starts folded; it stays as you leave it while the page is open
   const carouselPos = new Map();  // each series row's scroll position, kept across refreshes
+  // Loaded when the page opens (and after adding or analysing a book here); reload the page for newer progress.
   async function refresh() {
     const { books } = await get("/api/books");
     const waiting = books.filter(b => b.status === "queued" || b.status === "running").length;
@@ -1237,8 +1237,6 @@ async function libraryView() {
         grid.append(sec);
       }
     }
-    clearTimeout(timer);
-    if (books.some(b => BUSY.includes(b.status))) timer = setTimeout(refresh, 8000);
   }
   /* "Recently Read": the books this user opened last (their bookmarks), the most recent first, at most RECENT_MAX,
      on one row like a series (any series; each card says which). */
