@@ -144,7 +144,7 @@ class ServerConfig:
     whisper_venv: str = "voxcpm"
     whisper_model: str = "whisper/large-v3-turbo.pt"
     # Version of the settings below the defaults written to config.json (for one-time migrations).
-    settings_v: int = 3
+    settings_v: int = 4
 
     data_dir: str = field(default="", repr=False)
 
@@ -188,6 +188,11 @@ def load_config(data_dir: Path | None = None) -> ServerConfig:
         if raw.get("voice_design_engine") == "omnivoice":
             raw["voice_design_engine"] = "qwen3tts"
         raw["settings_v"] = 3
+    if raw and int(raw.get("settings_v") or 0) < 4:
+        # v4: Whisper moved from IndexTTS's environment into VoxCPM2's (IndexTTS is no longer set up by default).
+        if raw.get("whisper_venv") == "indextts":
+            raw["whisper_venv"] = "voxcpm"
+        raw["settings_v"] = 4
     known = set(ServerConfig.__dataclass_fields__) - {"data_dir"}
     cfg = ServerConfig(**{k: v for k, v in raw.items() if k in known})
     path.write_text(json.dumps(cfg.to_json(), indent=2), encoding="utf-8")

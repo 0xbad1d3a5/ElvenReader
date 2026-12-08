@@ -710,7 +710,7 @@ async def test_design_younger_or_older_options(client):
 def test_old_configs_move_the_llm_to_a_shared_gpu(tmp_path):
     (tmp_path / "config.json").write_text(json.dumps({"token": "t", "llm_mode": "auto"}), encoding="utf-8")
     cfg = load_config(tmp_path)
-    assert cfg.llm_mode == "adaptive" and cfg.settings_v == 3
+    assert cfg.llm_mode == "adaptive" and cfg.settings_v == 4
     (tmp_path / "config.json").write_text(json.dumps({"token": "t", "llm_mode": "auto", "settings_v": 1}),
                                           encoding="utf-8")
     assert load_config(tmp_path).llm_mode == "auto"  # chosen after the migration: kept
@@ -720,6 +720,9 @@ def test_old_configs_move_the_llm_to_a_shared_gpu(tmp_path):
     (tmp_path / "config.json").write_text(json.dumps({"token": "t", "voice_design_engine": "omnivoice", "settings_v": 2}),
                                           encoding="utf-8")
     assert load_config(tmp_path).voice_design_engine == "qwen3tts"  # v3: OmniVoice doesn't design voices
+    (tmp_path / "config.json").write_text(json.dumps({"token": "t", "whisper_venv": "indextts", "settings_v": 3}),
+                                          encoding="utf-8")
+    assert load_config(tmp_path).whisper_venv == "voxcpm"  # v4: Whisper lives in VoxCPM2's environment
 
 async def test_the_llm_waits_for_a_designer_in_use(tmp_path):
     """An LLM step queued while a voice is being designed waits until the designer has been idle."""

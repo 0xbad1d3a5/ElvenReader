@@ -85,3 +85,55 @@ in `E:\Hyper-V\ElvenReader`, encrypted for the host user who made them (DPAPI). 
 `Enter-PSSession -VMName ElvenReader -Credential (Import-Clixml E:\Hyper-V\ElvenReader\guest-credential.xml)`.
 A host NVIDIA driver update is copied into the VM by the GPU driver sync task (above). After
 changing `server\engine-locks\`, run `setup-engines.ps1` in the VM.
+
+## Inventory: everything this deployment is made of
+
+**On the PC (host)**
+| Piece | What it is |
+|---|---|
+| Hyper-V VM `ElvenReader` | `E:\Hyper-V\ElvenReader`; starts and stops with the PC; GPU partition of the RTX 5080 |
+| Switch `ElvenReader-NAT` + NetNat | Internal network 192.168.250.0/24 (host .1, VM .10) |
+| Port forwards (`iphlpsvc`) | `0.0.0.0:3950` → VM :3950 (the home network); `192.168.250.1:9292` → 10.8.0.4:9292 (170HX) |
+| Firewall rules | "ElvenReader server (TCP 3950)" inbound; "ElvenReader VM to 170HX" (only the VM may reach :9292) |
+| WireGuard tunnel `170HX` | Service `WireGuardTunnel$170HX`, to the 170HX at 10.8.0.4 |
+| Task "WireGuard 170HX watchdog" | SYSTEM, boot + every 5 min; `C:\Program Files\WireGuardWatchdog`; log `C:\ProgramData\WireGuardWatchdog` |
+| Task "ElvenReader GPU driver sync" | SYSTEM, boot + every 30 min; `C:\Program Files\ElvenReaderGpuSync`; log `C:\ProgramData\ElvenReaderGpuSync`; last synced driver in `E:\Hyper-V\ElvenReader\gpu-driver.txt` |
+| Power | Never sleeps or hibernates on AC |
+| Windows Update | Restarts the PC (and so the site) only outside its active hours (16:00-10:00) |
+| The repo `D:\Dev\ElvenReader` | Code, tests (`server\.venv` is only for running the tests), `deployment\`. Pushed to GitHub (public) |
+
+**In the VM**
+| Piece | What it is |
+|---|---|
+| Windows 11 Pro 26H2 | Computer `ELVENREADER`; not activated (works, with a watermark) |
+| Accounts | `eradmin` (administrator, for maintenance), `elvenreader` (standard user that runs the server) |
+| Task "ElvenReader server" | At boot as `elvenreader`, runs `server\run-service.ps1` (restarts the server if it stops); log `server\data\service.log` |
+| Service `cloudflared` | The tunnel to Cloudflare; token in `C:\ProgramData\cloudflared\token`; restarts itself on failure |
+| Task "cloudflared update" | SYSTEM, daily 04:30; `C:\Program Files\ElvenReaderMaint`; log `C:\ProgramData\ElvenReaderMaint` |
+| Windows Update policy | Installs and restarts at 03:00, never 05:00-23:00; no drivers |
+| `C:\ElvenReader` | Code (from `deploy.ps1`), `server\data` (books, voices, users, settings: about 10 GB), `models` (about 32 GB: weights, VoxCPM2 and Qwen3-TTS environments, Whisper) |
+| `C:\Tools` | uv (and its Pythons) and ffmpeg, on the machine PATH |
+| Firewall rule | "ElvenReader from host" inbound |
+
+**Elsewhere**
+| Piece | What it is |
+|---|---|
+| Cloudflare: tunnel `ElvenReader` | Route `reader.example.com` → `http://localhost:3950`; created its DNS CNAME |
+| Cloudflare: example.com | Always Use HTTPS, minimum TLS 1.2, edge certificate renewed by Cloudflare. Web Analytics injects a beacon that the page blocks (turning it off in the dashboard stops the injection) |
+| The 170HX | llama-swap at 10.8.0.4:9292 serving the analysis model (`llm_remote_model`); shared with other jobs, so analysis waits while they hold its GPUs |
+| GitHub | `0xbad1d3a5/ElvenReader` (public: no secrets or tokens in the repo) |
+
+**Secrets (where, never in the repo):** the admin token is `token` in the VM's `server\data\config.json`; users'
+tokens are with their profiles in `server\data`; the tunnel token is in the VM's `C:\ProgramData\cloudflared`; the
+VM's passwords are in `guest-credential.xml` / `service-credential.xml` (DPAPI, this PC's user only).
+
+**Files in `E:\Hyper-V\ElvenReader`:** the VM, the two credential files, `gpu-driver.txt`, the Windows ISO and the
+cloudflared MSI (to rebuild), and `deploy-run.ps1` (runs `deploy.ps1` elevated with a log). The other `*.ps1` / `*.log`
+there are one-off setup and diagnosis leftovers; they can be deleted.
+
+**Not automatic / open**
+- **Backups:** none. `server\data` exists only in the VM's disk.
+- Deploying code (`deploy.ps1`) and the engines (`setup-engines.ps1` in the VM).
+- Analysis depends on the 170HX being free (see above).
+- The admin token has been shared in links and chats; give it a new link (Users page) when convenient, and give
+  each person their own user.
