@@ -287,6 +287,10 @@ Notes:
 
 ## 1. Set up the PC server
 
+**This PC's own install runs in a Hyper-V VM** (books, voices and models live there; this folder keeps only
+the code, deployed with `deployment\deploy.ps1`): see [deployment/README.md](deployment/README.md). The
+steps below set up the server directly on a PC (or inside such a VM).
+
 Requirements: Windows 10/11, an NVIDIA GPU with at least 16 GB (tested on an RTX 5080; an RTX 4090
 works the same: the CUDA 12.8 builds cover both) and a driver new enough for CUDA 12.8 (570 or
 later), [Git](https://git-scm.com/), [ffmpeg](https://ffmpeg.org/) on the PATH (`winget install
