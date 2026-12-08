@@ -71,7 +71,7 @@
     justify-content:flex-end; }
   .carousel .cnav.prev { left:0; }
   .carousel .cnav span { width:38px; height:38px; flex:none; border-radius:50%; display:flex; align-items:center; justify-content:center;
-    font-size:28px; line-height:1; padding-bottom:3px; background:#0006; border:1px solid #fff6; backdrop-filter:blur(3px);
+    line-height:0; padding:0; background:#0006; border:1px solid #fff6; backdrop-filter:blur(3px);
     transition:background .15s, transform .15s; }
   .carousel .cnav:hover span { background:#000a; transform:scale(1.08); }
   .carousel .cnav:focus-visible span { outline:2px solid var(--accent, #7aa2ff); }
@@ -1208,10 +1208,13 @@ async function libraryView() {
     const key = (site ? "site:" : "") + (sec.head || "").toLowerCase();
     const cards = sec.books.map(makeCard);
     const track = h("div", { class: "ctrack" }, ...cards);
-    const nav = (cls, label, glyph) => h("button", { class: "cnav " + cls, type: "button", title: label, "aria-label": label },
-      h("span", {}, glyph));
-    const prev = nav("prev off", "Previous books", "\u2039");
-    const next = nav("next off", "More books", "\u203A");
+    const nav = (cls, label, d) => {
+      const chip = h("span", {});
+      chip.innerHTML = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="${d}" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+      return h("button", { class: "cnav " + cls, type: "button", title: label, "aria-label": label }, chip);
+    };
+    const prev = nav("prev off", "Previous books", "M15.5 5L8.5 12l7 7");
+    const next = nav("next off", "More books", "M8.5 5l7 7-7 7");
     const box = h("div", { class: "carousel" }, track, prev, next);
     const step = () => {
       const c = cards[0];
