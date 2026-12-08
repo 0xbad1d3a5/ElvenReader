@@ -292,10 +292,14 @@ def forget_aliases(app: web.Application, book_id: str, removed: dict[str, list[s
 
 
 async def list_series(request: web.Request) -> web.Response:
-    """Every series: its stored memory plus `volumes` (its library books in volume order), `cast` and `voiced`."""
+    """Every series: its stored memory plus `volumes` (its library books in volume order, each with `added_by`: the
+    names of the users who added it), `cast` and `voiced`."""
     from .dramatize import DRAMA_STORE_KEY
+    from .permissions import book_users
+    from .profiles import all_users
 
     store = request.app[DRAMA_STORE_KEY]
+    names = {u["id"]: u["name"] for u in all_users(request.app)}
     groups: dict[str, dict] = {}
     for data in request.app[SERIES_KEY].all():
         chars = data.get("characters", {})
@@ -305,7 +309,8 @@ async def list_series(request: web.Request) -> web.Response:
         info = series_info(request.app, book_id)
         g = groups.setdefault(series_slug(info["series"]), {"name": info["series"], "characters": {}, "books": {},
                                                             "cast": 0, "voiced": 0, "volumes": []})
-        g["volumes"].append({"id": book_id, "title": info["title"], "auto": info["auto"], "volume": info["volume"]})
+        g["volumes"].append({"id": book_id, "title": info["title"], "auto": info["auto"], "volume": info["volume"],
+                             "added_by": [names[u] for u in book_users(request.app, book_id) if u in names]})
     for g in groups.values():
         g["volumes"].sort(key=lambda b: (b["volume"] or [float("inf")], b["title"]))
     return web.json_response({"series": sorted(groups.values(), key=lambda g: g["name"].lower())})

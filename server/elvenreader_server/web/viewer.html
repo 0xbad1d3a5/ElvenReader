@@ -767,6 +767,8 @@ async function seriesView() {
         vols.length ? h("ol", {}, ...vols.slice().sort(byVolume).map(v => h("li", {},
           h("a", { href: `/books/${v.id}` }, v.title), v.auto ? null : h("span", { class: "small muted" }, " (set by hand)"),
           v.volume && v.volume.length ? null : h("span", { class: "small muted", title: "No volume number in the title, so it is listed last" }, " (no volume number)"),
+          (v.added_by || []).length ? h("span", { class: "small muted", title: "Who added this book (it is in their library)" },
+            ` \u00b7 added by ${v.added_by.join(", ")}`) : null,
           ME.owner || mine.has(v.id) ? h("button", { class: "iconbtn", title: "Rename the book (the title sets its place in the series)",
             onclick: async () => { if (await renameBook(v.id, v.title)) render(); } }, "\u270E") : null))) : null));
     }

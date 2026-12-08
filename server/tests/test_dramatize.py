@@ -2149,6 +2149,11 @@ async def test_users_read_everything_but_change_only_their_books(drama_client):
     assert (await c.post("/api/pronunciations", json={"term": "Alice", "respelling": "Aleese", "scope": "book",
                                                       "book": "book2"}, headers=SAM)).status in (200, 201)
     assert (await c.patch("/api/books/book2/lines/c0p2q11", json={"speaker": "tom"}, headers=AUTH)).status == 200
+    # The series page says who added each book (the admin's name for a book from before users, or the admin's own).
+    vols = {v["id"]: v["added_by"] for g in (await (await c.get("/api/series", headers=SAM)).json())["series"]
+            for v in g["volumes"]}
+    admin = (await (await c.get("/api/me", headers=AUTH)).json())["name"]
+    assert vols == {"book1": [admin], "book2": ["Sam"]}
 
     # Site-wide things are the admin's.
     assert (await c.get("/api/users", headers=SAM)).status == 403
