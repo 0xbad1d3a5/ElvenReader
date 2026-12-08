@@ -58,8 +58,13 @@ or delete the public hostname in the dashboard.
   this, and the reader asks again.
 - Uploads are limited by the server's 20 MB (Cloudflare Free allows 100 MB).
 
-**The VM** (`ElvenReader`): 12 vCPU, 24 GB, 200 GB on `E:\Hyper-V\ElvenReader`, starts and stops with
-the PC. Network: an internal switch `ElvenReader-NAT` (host 192.168.250.1, VM 192.168.250.10, NAT
+**The VM** (`ElvenReader`): 8 vCPU, 8 GB, 200 GB on `E:\Hyper-V\ElvenReader`, starts and stops with
+the PC. 8 GB is enough with analysis on the 170HX: the speech model's worker keeps about 5.8 GB in RAM (it reserves
+16 GB, mostly paged out and never touched again), and while speaking the VM reads about 94 pages a second from
+its page file. Analysing on this PC needs 24 GB (`Set-VMMemory`, with the VM off). The VM runs below normal CPU
+priority on the host (`vm-priority.ps1`), so a game or anything else busy on the PC goes first. Hyper-V's own
+weights and caps (`Set-VMProcessor`) do nothing here: client Windows uses the root scheduler, where Windows runs the
+VM's processors as threads of its `vmmem` process. Network: an internal switch `ElvenReader-NAT` (host 192.168.250.1, VM 192.168.250.10, NAT
 192.168.250.0/24). The host forwards `0.0.0.0:3950` to the VM and `192.168.250.1:9292` to the 170HX
 (`netsh interface portproxy show v4tov4`); a host firewall rule lets only the VM reach that port.
 
@@ -100,6 +105,7 @@ changing `server\engine-locks\`, run `setup-engines.ps1` in the VM.
 | WireGuard tunnel `170HX` | Service `WireGuardTunnel$170HX`, to the 170HX at 10.8.0.4 |
 | Task "WireGuard 170HX watchdog" | SYSTEM, boot + every 5 min; `C:\Program Files\WireGuardWatchdog`; log `C:\ProgramData\WireGuardWatchdog` |
 | Task "ElvenReader GPU driver sync" | SYSTEM, boot + every 30 min; `C:\Program Files\ElvenReaderGpuSync`; log `C:\ProgramData\ElvenReaderGpuSync`; last synced driver in `E:\Hyper-V\ElvenReader\gpu-driver.txt` |
+| Task "ElvenReader VM priority" | SYSTEM, whenever a VM starts (Hyper-V-Worker event 18500): the VM's `vmmem` below normal priority; `C:\Program Files\ElvenReaderVmPriority` (`install-vm-priority.ps1`) |
 | Power | Never sleeps or hibernates on AC |
 | Windows Update | Restarts the PC (and so the site) only outside its active hours (16:00-10:00) |
 | The repo `D:\Dev\ElvenReader` | Code, tests (`server\.venv` is only for running the tests), `deployment\`. Pushed to GitHub (public) |
@@ -113,6 +119,7 @@ changing `server\engine-locks\`, run `setup-engines.ps1` in the VM.
 | Service `cloudflared` | The tunnel to Cloudflare; token in `C:\ProgramData\cloudflared\token`; restarts itself on failure |
 | Task "cloudflared update" | SYSTEM, daily 04:30; `C:\Program Files\ElvenReaderMaint`; log `C:\ProgramData\ElvenReaderMaint` |
 | Windows Update policy | Installs and restarts at 03:00, never 05:00-23:00; no drivers |
+| Headless tuning (`configure-guest.ps1`) | Defender doesn't scan `C:\ElvenReader\models`; memory compression off; disabled: search index, prefetch (SysMain), print spooler, audio, telemetry (DiagTrack), location, link tracking, Windows AI fabric, themes |
 | `C:\ElvenReader` | Code (from `deploy.ps1`), `server\data` (books, voices, users, settings: about 10 GB), `models` (about 43 GB: weights, VoxCPM2, Qwen3-TTS and OmniVoice environments, Whisper) |
 | `C:\Tools` | uv (and its Pythons) and ffmpeg, on the machine PATH |
 | Firewall rule | "ElvenReader from host" inbound |

@@ -1,8 +1,9 @@
 # Makes the VM look after itself: Windows Update installs and restarts at night only and never installs drivers
 # (an NVIDIA driver from Windows Update would replace the GPU-P one), and cloudflared updates itself
 # (cloudflared-update.ps1, daily 04:30). Also locks the server account out of everything but its data and caches
-# (lock-guest-acls.ps1) and turns off local_admin, since cloudflared reaches the server on loopback. Run elevated on
-# the host; safe to run again. local_admin takes effect when the server next restarts.
+# (lock-guest-acls.ps1), turns off local_admin, since cloudflared reaches the server on loopback, and tunes the VM
+# for running headless (Defender, memory compression, desktop services). Run elevated on the host; safe to run
+# again. local_admin takes effect when the server next restarts.
 param(
     [string]$VMName = "ElvenReader",
     [string]$Credential = "E:\Hyper-V\ElvenReader\guest-credential.xml",
@@ -50,4 +51,20 @@ Invoke-Command -VMName $VMName -Credential $cred -ArgumentList $UpdateHour -Scri
     & C:\ElvenReader\server\.venv\Scripts\python.exe -c ("import json, pathlib; p = pathlib.Path(r'C:\ElvenReader\server\data\config.json'); " +
         "c = json.loads(p.read_text(encoding='utf-8-sig')); c['local_admin'] = False; p.write_text(json.dumps(c, indent=2), encoding='utf-8')")
     "local_admin: off (from the server's next restart)"
+
+    # Headless tuning: nobody logs on, the GPU does the work. Memory compression cost more CPU than the server (229 s
+    # against 165 s in 10 h) with RAM to spare (it stops at the next restart); Defender scanning the models (weights,
+    # Python environments, compiled kernels) cost more still (374 s) and slowed cold model loads. Uploads and data
+    # are still scanned. The services are for a desktop: search index, prefetch, printing, sound, telemetry,
+    # location, link tracking, Windows AI, themes.
+    Add-MpPreference -ExclusionPath "C:\ElvenReader\models"
+    Disable-MMAgent -MemoryCompression -ErrorAction SilentlyContinue
+    foreach ($svc in "WSearch", "SysMain", "Spooler", "Audiosrv", "AudioEndpointBuilder", "DiagTrack", "lfsvc", "TrkWks",
+                     "WSAIFabricSvc", "Themes") {
+        if (-not (Get-Service $svc -ErrorAction SilentlyContinue)) { continue }
+        sc.exe config $svc start= disabled | Out-Null
+        if ($LASTEXITCODE -ne 0) { "  ${svc}: could not be disabled (sc exit $LASTEXITCODE)"; continue }
+        Stop-Service $svc -Force -ErrorAction SilentlyContinue
+    }
+    "headless: Defender skips C:\ElvenReader\models; memory compression off (after a restart); desktop services off"
 } | Write-Host

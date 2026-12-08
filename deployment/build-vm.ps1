@@ -100,7 +100,9 @@ try {
     Dismount-VHD -Path $Vhdx
 
     # The VM: Gen 2, Secure Boot and a virtual TPM (Windows 11), static memory, no checkpoints (GPU-P can't save state).
-    New-VM -Name $Name -Generation 2 -MemoryStartupBytes 16GB -VHDPath $Vhdx -SwitchName "Default Switch" -Path $Dir | Out-Null
+    # 8 GB and 8 processors: the speech model works on the GPU and analysis runs on the 170HX. Analysing on this PC
+    # (llm_backend "local") needs 24 GB: its model's experts are kept in RAM.
+    New-VM -Name $Name -Generation 2 -MemoryStartupBytes 8GB -VHDPath $Vhdx -SwitchName "Default Switch" -Path $Dir | Out-Null
     Set-VM -Name $Name -ProcessorCount 8 -StaticMemory -CheckpointType Disabled -AutomaticStopAction ShutDown `
         -AutomaticStartAction Nothing -GuestControlledCacheTypes $true -LowMemoryMappedIoSpace 1GB -HighMemoryMappedIoSpace 32GB
     Set-VMFirmware -VMName $Name -SecureBootTemplate MicrosoftWindows
