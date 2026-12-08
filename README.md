@@ -412,9 +412,12 @@ library for the admin). There you can add, rename and delete users, give one a *
 old one stops working), and see each user's link and QR code for each of the PC's addresses, in the
 form `http://<PC address>:3950/books#token=…`. Open your link on a device, or scan its QR code. The
 browser keeps the `#` part to itself, stores the token and removes it from the address bar; the
-device then stays with that user (there is no switching users in the page). Without the link, the
+device then stays with that user. To change users on a device, tap 👤 *name* in the library's header
+and **Sign out**: the device forgets its token, and the next user opens their own link (the PC itself
+always opens as the admin). Without the link, the
 library asks for the token. The page itself is served to any address but holds no token, and every
-book, script and audio request needs a user's token.
+book, script and audio request needs a user's token. The page runs only the site's own code (a
+Content-Security-Policy blocks other scripts, such as an analytics beacon a proxy adds).
 
 * **The admin** is the user whose token is the server's own (`token` in `config.json`; *Xyresic*
   here). The admin can change everything.

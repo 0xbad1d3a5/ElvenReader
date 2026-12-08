@@ -234,6 +234,8 @@
   .menu button { display:block; width:100%; text-align:left; border:0; background:none; padding:6px 10px; border-radius:5px; }
   .menu button:hover { background:var(--line); } .menu hr { border:0; border-top:1px solid var(--line); margin:4px 0; }
   .menu .lbl { font-size:12px; color:var(--muted); padding:4px 10px 0; }
+  .mebtn { background:none; border:0; box-shadow:none; padding:2px 0; color:var(--muted); cursor:pointer; }
+  .mebtn:hover { color:inherit; text-decoration:underline; }
   /* The visible screen's height (dvh): on a phone 100vh is the height with the browser's toolbar hidden, which left the
      bottom of the panel under the toolbar, out of reach. */
   dialog.drawer { margin:0 0 0 auto; height:100vh; max-height:100vh; height:100dvh; max-height:100dvh;
@@ -413,6 +415,13 @@ const h = (tag, attrs = {}, ...kids) => {
   return el;
 };
 const nonNull = (xs) => xs.filter(x => x != null);
+
+/* Forget this device's link, back to the token screen: another user's link (or token) then switches users. */
+function signOut() {
+  localStorage.removeItem(TOKEN_KEY);
+  sessionStorage.setItem("signedOut", "1");
+  location.replace("/books");
+}
 
 function tokenScreen(message) {
   if (tokenScreen.shown) return;
@@ -701,7 +710,8 @@ function openRoute() {
 async function loadMe() {
   ME = await get("/api/me");
 }
-if (!TOKEN) tokenScreen("This browser doesn't have its link yet.");
+if (!TOKEN) tokenScreen(sessionStorage.getItem("signedOut")
+  ? "Signed out. Open another user's link, or enter their token." : "This browser doesn't have its link yet.");
 else loadMe().then(openRoute).catch(e => tokenScreen.shown || $("#app").replaceChildren(h("p", { style: { padding: "20px" } }, "Error: " + e.message)));
 if (TOKEN) { pollGpu(true); beat(); }  // opening a page is using the site
 
@@ -1167,7 +1177,12 @@ async function libraryView() {
       ME.owner ? h("a", { href: "/books/voices", title: "Every voice on the site and who uses it" }, "Voices") : null,
       ME.owner ? h("a", { href: "/books/settings", title: "The speech model the whole site uses, and how book analysis shares the GPU" }, "Settings") : null,
       ME.owner ? h("a", { href: "/books/users", title: "Users: each one's link and QR code to open the library on their devices" }, "Users") : null,
-      h("span", { class: "muted small", title: "Who this device's link belongs to" }, "\uD83D\uDC64 " + ME.name))),
+      h("button", { type: "button", class: "mebtn small", title: "Who this device's link belongs to; sign out to change users",
+        onclick: (e) => popMenu(e.currentTarget, EMBEDDED_TOKEN
+          ? [{ label: "This PC always opens as " + ME.name }]
+          : [{ label: "Signed in as " + ME.name },
+             { text: "Sign out", title: "Forget this device's link; open another user's link to switch", run: signOut }]) },
+        "\uD83D\uDC64 " + ME.name))),
     h("div", { class: "grid", id: "grid" }, h("p", { class: "muted" }, "Loading\u2026")));
   let timer = null;
   let siteOpen = false;  // the Site library starts folded; it stays as you leave it while the page is open
