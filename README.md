@@ -692,10 +692,10 @@ with `scripts\add_scene_breaks.py --narration`.
   narrator-only audio. **⛶ Reading mode** (or the F key) goes full screen
   with just the text and these buttons, which then fade when you don't move; there its corners turn
   inward to leave (Esc, or leaving full screen, also ends it). An error while playing shows just above them.
-* **Screen on while reading aloud:** the sun at the top right, on unless you turn it off (kept per
-  device). Uses the native Screen Wake Lock API on HTTPS (re-acquiring automatically when returning
-  to the page), falling back to a hidden video playing a 48 kHz loop of silence only when Wake Lock
-  is unavailable or rejected (e.g. plain http:// on LAN).
+* **Screen on while reading aloud:** automatically stays on while audio is playing using the native
+  Screen Wake Lock API on HTTPS (re-acquiring when returning to the page), falling back to a hidden
+  video playing a 48 kHz loop of silence only when Wake Lock is unavailable or rejected (e.g. plain
+  http:// on LAN).
 * **Sleep timer:** the moon at the top right, next to Pronunciations and Book settings. A tap
   sets it to stop at the end of the next chapter (the one playing counts as the first of two),
   and the button counts down (*2ch*, *1ch*; *60m* … *18s* for a time). A tap while it runs offers

@@ -222,7 +222,6 @@
   header button.hicon { border:0; background:none; font:inherit; cursor:pointer; }
   header a.hicon:hover, header button.hicon:hover { background:var(--line); }
   header .hicon.on { color:var(--accent); }
-  header .hicon.off { color:var(--muted); }
   header .hicon .left { font-size:12px; font-weight:600; margin-left:2px; font-variant-numeric:tabular-nums; }
   .iconbtn { border:0; background:none; padding:2px 5px; color:var(--muted); line-height:1; border-radius:5px; flex:none; }
   .iconbtn:hover { color:var(--accent); background:var(--line); }
@@ -652,13 +651,11 @@ function keepAlive() {
   return keepAliveAudio;
 }
 
-/* Keeping the screen on while reading aloud (the sun in the reader's top bar; on unless turned off, per device).
+/* Keeping the screen on while reading aloud.
    Prefer the native Screen Wake Lock API on HTTPS so no hidden <video> competes with mobile audio routing;
    fall back to a hidden video playing the 48 kHz silence loop only when Wake Lock is unavailable or rejected
    on a visible page (e.g. plain http:// on LAN). */
-const SCREEN_ON_KEY = "elvenreader-screen-on";
 const CHAR_KEY = "elvenreader-characterization";
-const keepScreenOn = () => localStorage.getItem(SCREEN_ON_KEY) !== "0";
 let awakeVideo = null, wakeLock = null, wakeLockPending = false, screenAwakeWanted = false;
 function awakeVideoFallback(on) {
   if (on && !awakeVideo) {
@@ -696,7 +693,7 @@ function screenAwake(on) {
   awakeVideoFallback(true);
 }
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && screenAwakeWanted && keepScreenOn()) screenAwake(true);
+  if (document.visibilityState === "visible" && screenAwakeWanted) screenAwake(true);
 });
 
 /* ------------------------------------------------------------------ activity and GPU banner */
@@ -1280,9 +1277,6 @@ const BOOK_ICON = '<path fill="none" stroke="currentColor" stroke-width="1.9" st
   'd="M12 6.8C10 5.3 6.9 4.7 2.8 5.2v13.3c4.1-.5 7.2.1 9.2 1.6 2-1.5 5.1-2.1 9.2-1.6V5.2c-4.1-.5-7.2.1-9.2 1.6zM12 6.8v13.3"/>';
 // A crescent moon, for the sleep timer.
 const MOON_ICON = '<path fill="currentColor" d="M20.4 14.9A8.6 8.6 0 0 1 9.1 3.6a8.6 8.6 0 1 0 11.3 11.3z"/>';
-// A sun, for keeping the screen on.
-const SUN_ICON = '<circle cx="12" cy="12" r="4.3" fill="currentColor"/><path fill="none" stroke="currentColor" stroke-width="2" ' +
-  'stroke-linecap="round" d="M12 2.6v2.1M12 19.3v2.1M2.6 12h2.1M19.3 12h2.1M5.4 5.4l1.5 1.5M17.1 17.1l1.5 1.5M5.4 18.6l1.5-1.5M17.1 6.9l1.5-1.5"/>';
 
 /* The full-screen icons, in the text's colour: four corners pointing out (enter) or turned inside out (leave). */
 function fullscreenIcon(el, leave) {
@@ -2953,7 +2947,6 @@ async function bookView(id) {
       h("button", { class: "iconbtn", id: "sideBtn", title: "Show or hide the chapters and cast", onclick: () => toggleSide() }, "\u2630"),
       h("h1", { id: "bookTitle", title: st.book.title }, st.book.title),
       h("span", { class: "muted small", id: "status" }), h("span", { class: "grow" }),
-      h("button", { class: "hicon", id: "awakeBtn", "aria-label": "Keep the screen on", onclick: () => toggleScreenOn() }),
       h("button", { class: "hicon", id: "sleepBtn", "aria-label": "Sleep timer", onclick: (e) => sleepClick(e.currentTarget) }),
       st.script.can_edit === false ? h("span", { class: "small muted", title: "You can read and listen; only the books you added can be changed" },
         "\uD83D\uDD12 Read-only")
@@ -3123,22 +3116,6 @@ async function bookView(id) {
       : `Sleep timer: stopping in ${sleepLeft()} (click to change)`;
   }
   renderSleep();
-
-  function toggleScreenOn() {
-    localStorage.setItem(SCREEN_ON_KEY, keepScreenOn() ? "0" : "1");
-    if (st.session) screenAwake(keepScreenOn());
-    renderAwake();
-  }
-  function renderAwake() {
-    const b = $("#awakeBtn"), on = keepScreenOn();
-    if (!b) return;
-    svgIcon(b, SUN_ICON);
-    b.classList.toggle("off", !on);
-    b.setAttribute("aria-pressed", on ? "true" : "false");
-    b.title = on ? "The screen stays on while reading aloud (click to let it turn off)"
-      : "The screen may turn off while reading aloud (click to keep it on)";
-  }
-  renderAwake();
 
   function renderStatus() { $("#status").textContent = briefStatus(st.script); }
 
@@ -3680,7 +3657,7 @@ async function bookView(id) {
     const session = (st.session = Symbol("play"));
     playLabel(true);
     keepAlive().play().catch(() => {});
-    if (keepScreenOn()) screenAwake(true);
+    screenAwake(true);
     showMediaSession(true);
     for (let k = i; k < st.units.length; k++) {
       if (st.session !== session) return;
