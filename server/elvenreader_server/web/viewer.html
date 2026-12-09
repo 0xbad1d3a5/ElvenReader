@@ -19,9 +19,9 @@
   button, select, input { font:inherit; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:6px; padding:4px 8px; }
   button { cursor:pointer; } button:hover { border-color:var(--accent); }
   button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
-  button:disabled:not(.loading) { opacity:.45; cursor:not-allowed; }
-  button:disabled:not(.loading):hover { border-color:var(--line); }
-  button.primary:disabled:not(.loading):hover { border-color:var(--accent); }
+  button:disabled:not(.loading), button.is-disabled { opacity:.45; cursor:not-allowed; }
+  button:disabled:not(.loading):hover, button.is-disabled:hover { border-color:var(--line); }
+  button.primary:disabled:not(.loading):hover, button.primary.is-disabled:hover { border-color:var(--accent); }
   /* A button while speech or a voice is being made (the play buttons, Generate Voice, Say it, …): a spinning ring
      in place of its icon, and a band of light sweeping across it. */
   #readPlay, button.loading { position:relative; overflow:hidden; }
@@ -1433,9 +1433,10 @@ async function libraryView() {
   const header = h("header", { class: "libheader" }, libraryLink(),
     // The buttons and links in one group at the right edge; when they don't fit on one row, nav links collapse into the gear menu.
     h("nav", { class: "headnav" },
-      h("button", { class: "primary", disabled: !!ME.tester,
-        title: ME.tester ? "Testers can't add books" : "",
-        onclick: ME.tester ? null : () => addBook(refresh) }, "+ Add book"),
+      h("button", { class: ME.tester ? "primary is-disabled" : "primary",
+        "aria-disabled": ME.tester ? "true" : null,
+        title: ME.tester ? "Testers can't add books." : "",
+        onclick: ME.tester ? (e) => popMenu(e.currentTarget, [{ label: "Testers can't add books." }]) : () => addBook(refresh) }, "+ Add book"),
       ME.owner ? h("a", { href: "/books/queue", id: "queueLink", title: "Books waiting for analysis; change their order" }, "Queue") : null,
       h("a", { href: "/books/series", id: "seriesLink", style: ME.owner ? null : { display: "none" } }, "Series"),
       h("a", { href: "/books/pronunciations", id: "pronLink", style: ME.owner ? null : { display: "none" },
@@ -1507,10 +1508,9 @@ async function libraryView() {
       continueReading(grid, books);
       grid.append(h("h2", { class: "libhead" }, "Your library",
         mine.length ? h("span", { class: "small muted" }, `${mine.length} book${mine.length === 1 ? "" : "s"}`) : null));
-      if (ME.tester) grid.append(h("p", { class: "muted small libnote" },
-        mine.length ? "Testers can't add books." : "Nothing here yet. Testers can't add books."));
-      else if (!mine.length) grid.append(h("p", { class: "muted libnote" }, "Nothing here yet. Use \u201c+ Add book\u201d to upload an EPUB: " +
-        "it is analysed and cast automatically, and it's yours to change. Everyone's books are in the Site library below."));
+      if (!mine.length) grid.append(h("p", { class: "muted libnote" }, ME.tester ? "Nothing here yet."
+        : "Nothing here yet. Use \u201c+ Add book\u201d to upload an EPUB: " +
+          "it is analysed and cast automatically, and it's yours to change. Everyone's books are in the Site library below."));
       fill(grid, mine);
       if (site.length) {
         const inner = h("div", { class: "grid" });
