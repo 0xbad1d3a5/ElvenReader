@@ -2400,8 +2400,8 @@ async function voicesView() {
     }
     if (!q || pooled.length) {
       sections.push(
-        h("h3", { style: { margin: "22px 0 6px" } }, `Pooled voices (${pooled.length})`),
-        pooled.length ? table(pooled, false) : h("p", { class: "small muted" }, "No pooled voices yet."),
+        h("h3", { style: { margin: "22px 0 6px" } }, `Generic Voice Pool (${pooled.length})`),
+        pooled.length ? table(pooled, false) : h("p", { class: "small muted" }, "No generic pool voices yet."),
       );
     }
     if (!q || characters.length) {
@@ -2416,7 +2416,7 @@ async function voicesView() {
     $("#vlist").replaceChildren(
       h("p", { class: "small muted" },
         `${totalNarr} narrator voice${totalNarr === 1 ? "" : "s"}, ` +
-        `${totalPool} pooled voice${totalPool === 1 ? "" : "s"}, ` +
+        `${totalPool} generic pool voice${totalPool === 1 ? "" : "s"}, ` +
         `${totalChar} character voice${totalChar === 1 ? "" : "s"}. ` +
         "Editing a voice changes it for everyone who uses it, unless you make a copy; the previous version is kept for undo."),
       ...sections,

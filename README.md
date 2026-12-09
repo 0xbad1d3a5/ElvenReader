@@ -1233,7 +1233,7 @@ Compacting a book's profiles at the end takes one call of about 15 seconds.
 
 Edit any voice by hand in the viewer: *Edit voice…* in a character's panel, or **Voices**
 (http://127.0.0.1:3950/books/voices, linked from the library for the admin). The Voices page separates
-**Narrator voices**, **Pooled voices**, and **Character voices**, with live search filtering and who uses each voice.
+**Narrator voices**, **Generic Voice Pool**, and **Character voices**, with live search filtering and who uses each voice.
 At startup, voices made for characters that nothing reaches any more are deleted with their earlier
 versions: left behind when a new analysis renamed, merged or dropped a character, or replaced
 without a trace. Kept are voices a book's character uses, the series' memories, the default reader
