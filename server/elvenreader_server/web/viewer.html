@@ -39,16 +39,17 @@
   /* Pushes what follows to the right edge; it takes no room of its own, so it never makes the header wrap. */
   header .grow { flex:1 1 0; min-width:0; }
   header nav.headnav { flex:1 1 0; min-width:0; display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:6px 12px; }
-  header.libheader button.navgear { display:none; flex:none; }
-  @media (max-width: 780px) {
-    header.libheader { flex-wrap:nowrap; gap:8px; }
-    header.libheader > * { flex:none; }
-    header.libheader nav.headnav { flex:1 1 0; flex-wrap:nowrap; gap:8px; }
-    header.libheader nav.headnav > a { display:none !important; }
-    header.libheader nav.headnav button.primary { flex:none; white-space:nowrap; }
-    header.libheader nav.headnav .mebtn { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-    header.libheader nav.headnav button.navgear:not([hidden]) { display:inline-flex; }
-  }
+  header.libheader { flex-wrap:nowrap; gap:10px; padding:10px 14px; }
+  header.libheader > * { flex:none; }
+  header.libheader nav.headnav { flex:1 1 0; flex-wrap:nowrap; gap:6px 10px; overflow:hidden; }
+  header.libheader nav.headnav > * { flex:none; white-space:nowrap; }
+  header.libheader button.navgear { display:none; }
+  header.libheader.collapsed { gap:8px; }
+  header.libheader.collapsed nav.headnav { gap:8px; }
+  header.libheader.collapsed nav.headnav > a { display:none !important; }
+  header.libheader.collapsed nav.headnav .mebtn,
+  header.libheader.nolinks nav.headnav .mebtn { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; }
+  header.libheader.collapsed nav.headnav button.navgear:not([hidden]) { display:inline-flex; }
   @media (max-width: 640px) { header.libheader { padding:10px 12px; } }
   /* The reading page's header stays one line: the book's title is cut short with ? (in full on hover). */
   header.bookhead { flex-wrap:nowrap; } header.bookhead > * { flex:none; }
@@ -1245,8 +1246,13 @@ async function bookSettingsView(id) {
 /* Shared popup menu below `anchor`: items are {text, run, title, on}, "-" or {label}. */
 const MENU_CHECK_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" ' +
   'stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.5"/></svg>';
+function closeMenus() {
+  document.querySelectorAll(".menu").forEach(m => m._close ? m._close() : m.remove());
+}
 function popMenu(anchor, items) {
-  document.querySelectorAll(".menu").forEach(m => m.remove());
+  const existing = [...document.querySelectorAll(".menu")].find(m => m._anchor === anchor);
+  closeMenus();
+  if (existing) return;
   const hasCheck = items.some(it => it && typeof it === "object" && it.on !== undefined);
   const checkSlot = (on) => {
     const s = h("span", { class: "mchk", "aria-hidden": "true" });
@@ -1255,15 +1261,30 @@ function popMenu(anchor, items) {
   };
   const m = h("div", { class: "menu", role: "menu" }, ...items.map(it => it === "-" ? h("hr")
     : it.label ? h("div", { class: "lbl" }, it.label)
-    : h("button", { type: "button", title: it.title || "", onclick: () => { m.remove(); it.run(); } },
+    : h("button", { type: "button", title: it.title || "", onclick: () => { close(); it.run(); } },
         hasCheck ? checkSlot(!!it.on) : null, h("span", {}, it.text))));
+  m._anchor = anchor;
+  const off = (e) => {
+    if (!m.isConnected) { close(); return; }
+    if (!m.contains(e.target) && !(anchor && anchor.contains(e.target))) close();
+  };
+  const onKey = (e) => { if (e.key === "Escape") close(); };
+  function close() {
+    m.remove();
+    document.removeEventListener("mousedown", off, true);
+    document.removeEventListener("keydown", onKey, true);
+  }
+  m._close = close;
   (anchor.closest("dialog") || document.body).append(m);
   const r = anchor.getBoundingClientRect(), w = m.offsetWidth, mh = m.offsetHeight;
   // Below the button, or above it when it sits low (the reading controls).
   m.style.top = (r.bottom + 4 + mh > innerHeight - 8 ? Math.max(8, r.top - 4 - mh) : r.bottom + 4) + "px";
   m.style.left = Math.max(8, Math.min(r.right - w, innerWidth - w - 8)) + "px";
-  const off = (e) => { if (!m.contains(e.target)) { m.remove(); document.removeEventListener("mousedown", off, true); } };
-  setTimeout(() => document.addEventListener("mousedown", off, true));
+  setTimeout(() => {
+    if (!m.isConnected) return;
+    document.addEventListener("mousedown", off, true);
+    document.addEventListener("keydown", onKey, true);
+  });
 }
 
 /* Copy text to the clipboard. The Clipboard API exists only on HTTPS or the PC itself, and phones open the site
@@ -1374,10 +1395,9 @@ async function libraryView() {
     }
     if (items.length) popMenu(anchor, items);
   }
-  $("#app").replaceChildren(
-    h("header", { class: "libheader" }, libraryLink(),
-      // The buttons and links in one group at the right edge; on narrow screens the nav links collapse into the gear menu.
-      h("nav", { class: "headnav" },
+  const header = h("header", { class: "libheader" }, libraryLink(),
+    // The buttons and links in one group at the right edge; when they don't fit on one row, nav links collapse into the gear menu.
+    h("nav", { class: "headnav" },
       h("button", { class: "primary", onclick: () => addBook(refresh) }, "+ Add book"),
       ME.owner ? h("a", { href: "/books/queue", id: "queueLink", title: "Books waiting for analysis; change their order" }, "Queue") : null,
       h("a", { href: "/books/series", id: "seriesLink", style: ME.owner ? null : { display: "none" } }, "Series"),
@@ -1386,16 +1406,42 @@ async function libraryView() {
       ME.owner ? h("a", { href: "/books/voices", title: "Every voice on the site and who uses it" }, "Voices") : null,
       ME.owner ? h("a", { href: "/books/settings", title: "The speech model the whole site uses, and how book analysis shares the GPU" }, "Settings") : null,
       ME.owner ? h("a", { href: "/books/users", title: "Users: each one's link and QR code to open the library on their devices" }, "Users") : null,
+      svgIcon(h("button", { type: "button", class: "hicon navgear", id: "navGear", hidden: !ME.owner,
+        title: "Menu", "aria-label": "Menu", "aria-haspopup": "menu",
+        onclick: (e) => openNavMenu(e.currentTarget) }), GEAR_ICON),
       h("button", { type: "button", class: "mebtn small", title: "Who this device's link belongs to; sign out to change users",
         onclick: (e) => popMenu(e.currentTarget, EMBEDDED_TOKEN
           ? [{ label: "This PC always opens as " + ME.name }]
           : [{ label: "Signed in as " + ME.name },
              { text: "Sign out", title: "Forget this device's link; open another user's link to switch", run: signOut }]) },
-        "\uD83D\uDC64 " + ME.name),
-      svgIcon(h("button", { type: "button", class: "hicon navgear", id: "navGear", hidden: !ME.owner,
-        title: "Menu", "aria-label": "Menu", "aria-haspopup": "menu",
-        onclick: (e) => openNavMenu(e.currentTarget) }), GEAR_ICON))),
+        "\uD83D\uDC64 " + ME.name)));
+  const nav = header.querySelector("nav.headnav");
+  let fitRaf = 0;
+  function fitHeader() {
+    fitRaf = 0;
+    if (!header.isConnected) { window.removeEventListener("resize", scheduleFit); return; }
+    const wasCollapsed = header.classList.contains("collapsed");
+    const hasLinks = ME.owner || hasOwnBooks;
+    header.classList.toggle("nolinks", !hasLinks);
+    if (!hasLinks) { header.classList.remove("collapsed"); return; }
+    header.classList.remove("collapsed");
+    const navGap = parseFloat(getComputedStyle(nav).columnGap) || 10;
+    const kids = [...nav.children].filter(el => el.id !== "navGear" && el.style.display !== "none");
+    let needed = Math.max(0, kids.length - 1) * navGap;
+    for (const el of kids) needed += el.getBoundingClientRect().width;
+    const needsCollapse = needed + 4 > nav.clientWidth;
+    header.classList.toggle("collapsed", needsCollapse);
+    if (wasCollapsed && !needsCollapse) closeMenus();
+  }
+  function scheduleFit() {
+    if (!fitRaf) fitRaf = requestAnimationFrame(fitHeader);
+  }
+  window.addEventListener("resize", scheduleFit);
+  $("#app").replaceChildren(
+    header,
     h("div", { class: "grid", id: "grid" }, h("p", { class: "muted" }, "Loading\u2026")));
+  fitHeader();
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(scheduleFit);
   let siteOpen = false;  // the Site library starts folded; it stays as you leave it while the page is open
   const carouselPos = new Map();  // each series row's scroll position, kept across refreshes
   // Loaded when the page opens (and after adding or analysing a book here); reload the page for newer progress.
@@ -1433,6 +1479,7 @@ async function libraryView() {
         grid.append(sec);
       }
     }
+    fitHeader();
   }
   /* "Continue Reading": the books this user opened last (their bookmarks), the most recent first, at most RECENT_MAX,
      on one row like a series (any series; each card says which). */
