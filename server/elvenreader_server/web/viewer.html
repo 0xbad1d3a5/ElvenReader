@@ -65,9 +65,11 @@
   .grid { --gap:18px; display:grid; grid-template-columns:repeat(auto-fill, minmax(min(190px, max(90px, (100% - 2 * var(--gap)) / 3)), 1fr));
     gap:var(--gap); padding:18px; }
   @media (max-width: 640px) { .grid { --gap:10px; padding:14px 12px; } }
-  .grid .serieshead { grid-column:1/-1; font-size:15px; margin:6px 0 -8px; display:flex; gap:8px; align-items:baseline; }
+  .grid .serieshead { grid-column:1/-1; min-width:0; font-size:15px; margin:6px 0 -8px; display:flex; gap:8px; align-items:baseline; }
+  .grid .serieshead .sname { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .grid .serieshead > .small, .grid .libhead > .small { flex:none; white-space:nowrap; }
   .grid .serieshead:not(:first-child) { margin-top:14px; }
-  .grid .libhead { grid-column:1/-1; margin:0 0 -6px; font-size:19px; display:flex; gap:8px; align-items:baseline; }
+  .grid .libhead { grid-column:1/-1; min-width:0; margin:0 0 -6px; font-size:19px; display:flex; gap:8px; align-items:baseline; }
   .grid .libnote { grid-column:1/-1; margin:0; }
   .grid .libsec { grid-column:1/-1; border-top:1px solid var(--line); padding-top:12px; margin-top:8px; }
   .grid .libsec > summary { cursor:pointer; font-size:19px; font-weight:700; }
@@ -157,7 +159,10 @@
   body.reading .readctl.faded { opacity:0; } body.reading .readctl.faded * { pointer-events:none; }
   .serieslist { padding:12px 18px; max-width:900px; }
   .serieslist .sr { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 14px; margin-bottom:12px; }
-  .serieslist .sr h3 { margin:0 0 4px; font-size:16px; display:flex; gap:8px; align-items:center; }
+  .serieslist .sr h3 { margin:0 0 4px; font-size:16px; display:flex; gap:8px; align-items:center; min-width:0; }
+  .serieslist .sr h3 .sname { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .serieslist .sr h3 > .small { flex:none; white-space:nowrap; }
+  .serieslist .sr h3 > .grow { flex:1 1 0; min-width:0; }
   .userlinks { display:flex; flex-direction:column; gap:6px; margin-top:8px; }
   .ulink { display:flex; gap:6px; align-items:center; }
   .userlinks .ulink input { flex:1; min-width:0; font-family:ui-monospace, monospace; font-size:12px; }
@@ -929,7 +934,7 @@ async function seriesView() {
         ...others.map(o => ({ text: o, title: "Its books move there; the same characters become one (that series' voices win)",
           run: () => confirm(`Merge \u201c${g.name}\u201d into \u201c${o}\u201d?`) && move(o) }))]);
       el.append(h("div", { class: "sr" },
-        h("h3", {}, g.name, h("span", { class: "grow" }),
+        h("h3", {}, h("span", { class: "sname", title: g.name }, g.name), h("span", { class: "grow" }),
           ME.owner ? h("button", { class: "small", onclick: rename }, "Rename\u2026") : null,
           allMine ? h("a", { class: "small", href: `/books/pronunciations#series=${encodeURIComponent(g.name)}`,
             title: "How names and words are said in every book of this series" }, "Pronunciations") : null,
@@ -1547,7 +1552,8 @@ async function libraryView() {
          ...(singles.length ? [{ head: "Other books", books: singles }] : [])]
       : [{ head: null, books }];
     for (const sec of sections) {
-      if (sec.head) grid.append(h("h2", { class: "serieshead" }, sec.head,
+      if (sec.head) grid.append(h("h2", { class: "serieshead" },
+        h("span", { class: "sname", title: sec.head }, sec.head),
         sec.count ? h("span", { class: "small muted" }, `${sec.count} books`) : null));
       const paint = coverSheet(sec.books, 240);
       if (sec.count) grid.append(carousel(sec, (b) => card(b, false, paint, site), site));
