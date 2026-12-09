@@ -110,7 +110,8 @@ def _managed(request: web.Request, user: dict) -> dict:
     from .app import CONFIG_KEY, _qr_svg, server_urls, viewer_url
 
     cfg = request.app[CONFIG_KEY]
-    links = [{"url": viewer_url(base, user["token"]), "base": base} for base in server_urls(cfg.port, cfg.extra_urls)]
+    links = [{"url": viewer_url(base, user["token"]), "base": base}
+             for base in server_urls(cfg.port, cfg.extra_urls, include_lan=cfg.local_admin)]
     for link in links:
         link["qr"] = _qr_svg(link["url"])
     return {**public(user), "token": user["token"], "created": user.get("created"), "links": links,

@@ -94,6 +94,34 @@ def test_server_urls_put_private_addresses_first_and_add_extras(monkeypatch):
     assert app_module.server_urls(3950, ["http://my-pc.vpn.example:3950/", "http://192.168.1.5:3950"]) == [
         "http://192.168.1.5:3950", "http://203.0.113.5:3950", "http://my-pc.vpn.example:3950",
     ]
+    assert app_module.server_urls(3950, ["https://reader.example.com/", "https://reader.example.com"], include_lan=False) == [
+        "https://reader.example.com",
+    ]
+    # Falls back to LAN addresses if extra_urls is empty even when include_lan=False.
+    assert app_module.server_urls(3950, [], include_lan=False) == [
+        "http://192.168.1.5:3950", "http://203.0.113.5:3950",
+    ]
+
+
+async def test_users_links_omit_lan_ips_when_local_admin_disabled(aiohttp_client, tmp_path, monkeypatch):
+    from elvenreader_server import app as app_module
+
+    monkeypatch.setattr(app_module, "lan_addresses", lambda: [{"ip": "192.168.250.10", "kind": "lan"}])
+
+    # VM/tunnel config (local_admin=False + extra_urls): only extra_urls appear in /api/users links.
+    cfg_vm = make_cfg(tmp_path / "vm", local_admin=False, extra_urls=["https://reader.example.com/"])
+    c_vm = await aiohttp_client(make_app(cfg_vm, specs={"fake": FAKE_ENGINE}))
+    users_vm = (await (await c_vm.get("/api/users", headers=AUTH)).json())["users"]
+    bases_vm = [lk["base"] for lk in users_vm[0]["links"]]
+    assert bases_vm == ["https://reader.example.com"]
+    assert all("192.168." not in lk["url"] for lk in users_vm[0]["links"])
+
+    # Bare-metal config (local_admin=True + extra_urls): LAN IP is still preserved alongside extra_urls.
+    cfg_lan = make_cfg(tmp_path / "lan", local_admin=True, extra_urls=["https://reader.example.com/"])
+    c_lan = await aiohttp_client(make_app(cfg_lan, specs={"fake": FAKE_ENGINE}))
+    users_lan = (await (await c_lan.get("/api/users", headers=AUTH)).json())["users"]
+    bases_lan = [lk["base"] for lk in users_lan[0]["links"]]
+    assert bases_lan == ["http://192.168.250.10:3950", "https://reader.example.com"]
 
 
 async def test_health_and_engines(client):

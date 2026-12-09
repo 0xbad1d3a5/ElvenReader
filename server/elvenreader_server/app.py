@@ -1107,13 +1107,17 @@ async def tts(request: web.Request) -> web.StreamResponse:
 # ---------------------------------------------------------------- addresses
 
 
-def server_urls(port: int, extra: list[str] | None = None) -> list[str]:
+def server_urls(port: int, extra: list[str] | None = None, *, include_lan: bool = True) -> list[str]:
     """URLs other devices can open: this PC's addresses (private ones first), then any configured extra
-    URLs, e.g. the PC's address or name on your own VPN."""
-    addrs = lan_addresses()
-    urls = [f"http://{a['ip']}:{port}" for a in addrs if a["kind"] == "lan"]
-    urls += [f"http://{a['ip']}:{port}" for a in addrs if a["kind"] != "lan"]
-    urls += [u.rstrip("/") for u in extra or [] if u.strip()]
+    URLs, e.g. the PC's address or name on your own VPN. When `include_lan` is False and `extra` is
+    non-empty (VM/tunnel deployments), only the configured `extra` URLs are returned."""
+    extras = [u.strip().rstrip("/") for u in extra or [] if u.strip()]
+    urls: list[str] = []
+    if include_lan or not extras:
+        addrs = lan_addresses()
+        urls += [f"http://{a['ip']}:{port}" for a in addrs if a["kind"] == "lan"]
+        urls += [f"http://{a['ip']}:{port}" for a in addrs if a["kind"] != "lan"]
+    urls += extras
     seen = set()
     return [u for u in urls if not (u in seen or seen.add(u))]
 

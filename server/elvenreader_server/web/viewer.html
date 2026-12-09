@@ -65,16 +65,18 @@
   .grid { --gap:18px; display:grid; grid-template-columns:repeat(auto-fill, minmax(min(190px, max(90px, (100% - 2 * var(--gap)) / 3)), 1fr));
     gap:var(--gap); padding:18px; }
   @media (max-width: 640px) { .grid { --gap:10px; padding:14px 12px; } }
-  .grid .serieshead { grid-column:1/-1; min-width:0; font-size:15px; margin:6px 0 -8px; display:flex; gap:8px; align-items:baseline; }
+  .grid .libhead { grid-column:1/-1; min-width:0; margin:0 0 calc(8px - var(--gap)); font-size:19px; display:flex; gap:8px; align-items:baseline; }
+  .grid .libhead:not(:first-child) { border-top:1px solid var(--line); padding-top:14px; margin-top:calc(14px - var(--gap)); }
+  .grid .serieshead { grid-column:1/-1; min-width:0; font-size:15px; margin:0 0 calc(8px - var(--gap)); display:flex; gap:8px; align-items:baseline; }
   .grid .serieshead .sname { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .grid .serieshead > .small, .grid .libhead > .small { flex:none; white-space:nowrap; }
-  .grid .serieshead:not(:first-child) { margin-top:14px; }
-  .grid .libhead { grid-column:1/-1; min-width:0; margin:0 0 -6px; font-size:19px; display:flex; gap:8px; align-items:baseline; }
+  .grid .serieshead:not(:first-child) { margin-top:calc(20px - var(--gap)); }
+  .grid .libhead + .serieshead, .grid .libhead + .libnote { margin-top:0; }
   .grid .libnote { grid-column:1/-1; margin:0; }
-  .grid .libsec { grid-column:1/-1; border-top:1px solid var(--line); padding-top:12px; margin-top:8px; }
+  .grid .libsec { grid-column:1/-1; border-top:1px solid var(--line); padding-top:14px; margin-top:calc(14px - var(--gap)); }
   .grid .libsec > summary { cursor:pointer; font-size:19px; font-weight:700; }
   .grid .libsec > summary .small { font-weight:400; margin-left:8px; }
-  .grid .libsec > .grid { padding:14px 0 0; }
+  .grid .libsec > .grid { padding:8px 0 0; }
   /* A series with several books: one row of covers. Its edges fade where there are more books that way, with a translucent ‹ ›
      over the covers there (a swipe scrolls too); both go away when there's nothing more that way. */
   @property --fl { syntax:"<length>"; inherits:false; initial-value:0px; }
@@ -160,7 +162,12 @@
   .serieslist { padding:12px 18px; max-width:900px; }
   .serieslist .sr { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 14px; margin-bottom:12px; }
   .serieslist .sr h3 { margin:0 0 4px; font-size:16px; display:flex; gap:8px; align-items:center; min-width:0; }
-  .serieslist .sr h3 .sname { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .serieslist .sr.ucard h3 { flex-wrap:wrap; margin-bottom:8px; }
+  .serieslist .sr h3 .uid { display:inline-flex; align-items:center; gap:7px; min-width:0; }
+  .serieslist .sr h3 .sname, .serieslist .sr h3 .uname { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; line-height:1.25; }
+  .serieslist .sr h3 .rolepill { flex:none; font-size:11.5px; font-weight:600; line-height:1; padding:3px 7px; border-radius:999px;
+    border:1px solid var(--line); color:var(--muted); background:var(--bg); display:inline-flex; align-items:center; }
+  .serieslist .sr h3 .uyou { flex:none; font-weight:400; line-height:1.25; white-space:nowrap; }
   .serieslist .sr h3 > .small { flex:none; white-space:nowrap; }
   .serieslist .sr h3 > .grow { flex:1 1 0; min-width:0; }
   .userlinks { display:flex; flex-direction:column; gap:6px; margin-top:8px; }
@@ -1911,10 +1918,14 @@ async function usersView() {
       h("button", { class: "small", onclick: () => { qr.style.display = qr.style.display ? "" : "none"; } }, "QR")), qr);
   }
   function card(u) {
-    return h("div", { class: "sr" },
-      h("h3", {}, "\uD83D\uDC64 " + u.name, u.owner ? h("span", { class: "small muted" }, "admin") : null,
-        u.tester ? h("span", { class: "small muted" }, "tester") : null,
-        u.you ? h("span", { class: "small muted" }, "(this device)") : null, h("span", { class: "grow" }),
+    const role = u.owner ? "admin" : u.tester ? "tester" : "user";
+    return h("div", { class: "sr ucard" },
+      h("h3", {},
+        h("span", { class: "uid" },
+          h("span", { class: "uname", title: u.name }, "\uD83D\uDC64 " + u.name),
+          h("span", { class: "rolepill" }, role),
+          u.you ? h("span", { class: "small muted uyou" }, "(this device)") : null),
+        h("span", { class: "grow" }),
         h("button", { class: "small", onclick: () => {
           const to = (prompt("Name", u.name) || "").trim();
           if (to && to !== u.name) call("PATCH", `/api/users/${u.id}`, { name: to });
@@ -1928,9 +1939,6 @@ async function usersView() {
         u.owner ? null : h("button", { class: "small", title: "Their link stops working and their bookmarks are forgotten; books they added stay",
           onclick: () => confirm(`Delete ${u.name}? Their link stops working and their bookmarks are forgotten.`) &&
             call("DELETE", `/api/users/${u.id}`) }, "Delete")),
-      h("div", { class: "small muted" }, u.owner ? "Can change everything: every book, voices, settings, series, the queue and users."
-        : u.tester ? "Tester: sees and changes only the books they added (not the site library) and can't add books."
-        : "Reads every book; changes only the books they added."),
       h("div", { class: "userlinks" }, ...u.links.map(linkRow)));
   }
   async function render() {
@@ -1942,9 +1950,6 @@ async function usersView() {
       if (name.value.trim()) await call("POST", "/api/users", { name: name.value.trim(), tester: tester.checked });
     };
     el.replaceChildren(
-      h("p", { class: "small muted" }, "Everyone opens the library with their own link: on a phone, scan its QR code. The link " +
-        "says who they are, so each device stays with its user: their bookmarks are their own, and they can change only the " +
-        "books they added (everyone can read every book, except testers: they see only their own). The PC itself is always the admin."),
       ...users.map(card),
       h("form", { class: "sr", onsubmit: add }, h("h3", {}, "Add a user"),
         h("div", { class: "ulink" }, name, h("button", { class: "primary" }, "Add")),

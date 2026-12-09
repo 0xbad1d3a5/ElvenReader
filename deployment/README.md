@@ -42,7 +42,7 @@ Cloudflare, which serves `reader.example.com` over HTTPS with its own certificat
 4. Run `.\install-cloudflared.ps1 -PublicUrl https://reader.example.com` elevated. It:
    - installs Cloudflare's signed MSI in the VM;
    - runs `cloudflared service install <token>` (a boot service that restarts itself if it fails);
-   - adds the URL to `extra_urls` (links and QR codes);
+   - adds the URL to `extra_urls` (used as the sole user link and QR address when `local_admin: false`, omitting the VM's internal NAT IP);
    - restarts the server and deletes the token file.
 5. Run `.\check-public.ps1 -PublicUrl https://reader.example.com -Token <a user token>`. It checks: a valid
    certificate, HTTP redirected to HTTPS, no token in the page, `/` redirects to `/books`, the API refuses requests without a
