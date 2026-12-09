@@ -4162,6 +4162,11 @@ async def delete_book(request: web.Request) -> web.Response:
 
 
 async def upload_book(request: web.Request) -> web.Response:
+    from .permissions import can_book, forbidden, is_tester
+    from .profiles import current
+
+    if is_tester(request):
+        return forbidden("Testers can't add books")
     book_id = request.match_info["book"]
     try:
         body = await request.json()
@@ -4170,8 +4175,6 @@ async def upload_book(request: web.Request) -> web.Response:
     if not isinstance(body.get("chapters"), list):
         return web.json_response({"error": "chapters missing"}, status=400)
     store = request.app[DRAMA_STORE_KEY]
-    from .permissions import can_book, forbidden
-    from .profiles import current
 
     try:
         old_book = store.book(book_id)

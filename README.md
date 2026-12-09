@@ -450,8 +450,9 @@ Content-Security-Policy blocks other scripts, such as an analytics beacon a prox
   own books (a series' pronunciations when all its books are theirs).
 * **Testers** (*Make tester* on the Users page, or *Tester* when adding a user) see only the books
   they added: no Site library, and the server answers 404 for anyone else's book, cover, series,
-  queue entry, report, pronunciations and character voices, as if they weren't there. Their own books
-  are hidden the same way from everyone but the admin. Otherwise they're like everyone else.
+  queue entry, report, pronunciations and character voices, as if they weren't there. Testers cannot
+  add or import books (**+ Add book** is disabled with a note, and upload/import endpoints answer 403).
+  Their own books are hidden the same way from everyone but the admin. Otherwise they're like everyone else.
 * Books from before users belong to the admin. Who added a book is in its `meta.json` (`users`);
   users and their tokens are in `data\profiles.json`. The server checks every change
   (`permissions.py`) and answers 403 to anything else.

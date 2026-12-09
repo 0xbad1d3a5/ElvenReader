@@ -24,7 +24,7 @@ _VOICE = re.compile(r"^/api/voices/([A-Za-z0-9_-]+)(/.*)?$")
 _QUEUE_NARRATOR = re.compile(r"^/api/queue/narrator/([A-Za-z0-9_-]+)(/.*)?$")
 _QUEUE_BOOK = re.compile(r"^/api/queue/([A-Za-z0-9_-]+)(/.*)?$")
 # Changes anyone may make: hearing speech, their own bookmarks and reports, what a device saw.
-_ANYONE = {"/api/tts", "/api/client-log", "/api/activity", "/api/transcribe", "/api/library/import"}
+_ANYONE = {"/api/tts", "/api/client-log", "/api/activity", "/api/transcribe"}
 _READ = ("GET", "HEAD", "OPTIONS")
 
 
@@ -153,11 +153,17 @@ def check(request: web.Request) -> web.Response | None:
     path, method = request.path, request.method
     if not is_admin(request) and (unseen := _unseen(request)) is not None:
         return unseen
-    if is_admin(request) or method in _READ or path in _ANYONE:
+    if is_admin(request) or method in _READ:
+        return None
+    if path == "/api/library/import":
+        return forbidden("Testers can't add books") if is_tester(request) else None
+    if path in _ANYONE:
         return None
     if m := _BOOK.match(path):  # a book: anyone adds one (they may change it then); otherwise it must be theirs
         book, rest = m.group(1), m.group(2) or ""
-        if (method == "POST" and rest == "") or rest in ("/bookmark", "/reports"):
+        if method == "POST" and rest == "":
+            return forbidden("Testers can't add books") if is_tester(request) else None
+        if rest in ("/bookmark", "/reports"):
             return None
         return None if can_book(request, book) else forbidden("You can only change books you added")
     if m := _VOICE.match(path):

@@ -2214,37 +2214,47 @@ async def test_a_tester_sees_only_the_books_they_added(drama_client):
     c = drama_client
     await c.post("/api/books/book1", json={**book_payload(), "analyze": True}, headers=AUTH)  # the admin's
     await wait_done(c)
-    tia = await (await c.post("/api/users", json={"name": "Tia", "tester": True}, headers=AUTH)).json()
+    tia = await (await c.post("/api/users", json={"name": "Tia"}, headers=AUTH)).json()
     TIA = {"Authorization": f"Bearer {tia['token']}"}
-    assert tia["tester"] and (await (await c.get("/api/me", headers=TIA)).json())["tester"] is True
+    # Tia adds a book as a regular user, then the admin makes her a tester.
+    assert (await c.post("/api/books/book2", json={**book_payload(), "analyze": True}, headers=TIA)).status == 200
+    await wait_done(c, "book2")
+    patched = await (await c.patch(f"/api/users/{tia['id']}", json={"tester": True}, headers=AUTH)).json()
+    assert patched["tester"] is True and (await (await c.get("/api/me", headers=TIA)).json())["tester"] is True
 
     # The site library isn't there for her: not listed, and the admin's book answers as if it didn't exist.
-    assert (await (await c.get("/api/books", headers=TIA)).json())["books"] == []
+    assert [b["id"] for b in (await (await c.get("/api/books", headers=TIA)).json())["books"]] == ["book2"]
     for path in ("/api/books/book1/script", "/api/books/book1", "/api/books/book1/cover", "/api/covers?ids=book1",
                  "/api/books/book1/bookmark", "/api/pronunciations?book=book1"):
         assert (await c.get(path, headers=TIA)).status == 404, path
     assert (await c.put("/api/books/book1/bookmark", json={"chapter": 0, "paragraph": 1}, headers=TIA)).status == 404
     assert (await c.post("/api/books/book1", json=book_payload(), headers=TIA)).status == 404
-    assert not [v for g in (await (await c.get("/api/series", headers=TIA)).json())["series"] for v in g["volumes"]]
+    assert not [v for g in (await (await c.get("/api/series", headers=TIA)).json())["series"]
+                for v in g["volumes"] if v["id"] == "book1"]
     assert (await (await c.get("/api/reports", headers=TIA)).json())["reports"] == []
 
+    # Testers cannot add or import books (403); regular users and admins still can.
+    r_add = await c.post("/api/books/book3", json=book_payload(), headers=TIA)
+    assert r_add.status == 403 and "Testers can't add books" in (await r_add.json())["error"]
+    r_imp = await c.post("/api/library/import", json={"path": "nonexistent.epub"}, headers=TIA)
+    assert r_imp.status == 403 and "Testers can't add books" in (await r_imp.json())["error"]
+
     # Her own book is hers as usual.
-    await c.post("/api/books/book2", json={**book_payload(), "analyze": True}, headers=TIA)
-    await wait_done(c, "book2")
-    assert [b["id"] for b in (await (await c.get("/api/books", headers=TIA)).json())["books"]] == ["book2"]
     assert (await c.get("/api/books/book2/script", headers=TIA)).status == 200
     # A tester's books are hidden from other users too (not from the admin).
     sam = await (await c.post("/api/users", json={"name": "Sam"}, headers=AUTH)).json()
     SAM = {"Authorization": f"Bearer {sam['token']}"}
-    assert [b["id"] for b in (await (await c.get("/api/books", headers=SAM)).json())["books"]] == ["book1"]
+    assert (await c.post("/api/books/book3", json=book_payload(), headers=SAM)).status == 200
+    assert {b["id"] for b in (await (await c.get("/api/books", headers=SAM)).json())["books"]} == {"book1", "book3"}
     assert (await c.get("/api/books/book2/script", headers=SAM)).status == 404
     assert "book2" not in {v["id"] for g in (await (await c.get("/api/series", headers=SAM)).json())["series"]
                            for v in g["volumes"]}
-    assert {b["id"] for b in (await (await c.get("/api/books", headers=AUTH)).json())["books"]} == {"book1", "book2"}
+    assert {b["id"] for b in (await (await c.get("/api/books", headers=AUTH)).json())["books"]} == {"book1", "book2", "book3"}
 
-    # No longer a tester: the whole library again. The admin can't be one.
+    # No longer a tester: the whole library again (and can add books again). The admin can't be one.
     await c.patch(f"/api/users/{tia['id']}", json={"tester": False}, headers=AUTH)
-    assert {b["id"] for b in (await (await c.get("/api/books", headers=TIA)).json())["books"]} == {"book1", "book2"}
+    assert {b["id"] for b in (await (await c.get("/api/books", headers=TIA)).json())["books"]} == {"book1", "book2", "book3"}
+    assert (await c.post("/api/books/book4", json=book_payload(), headers=TIA)).status == 200
     owner = (await (await c.get("/api/me", headers=AUTH)).json())["id"]
     assert (await c.patch(f"/api/users/{owner}", json={"tester": True}, headers=AUTH)).status == 400
 

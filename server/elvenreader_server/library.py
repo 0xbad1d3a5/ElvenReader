@@ -160,6 +160,10 @@ async def import_route(request: web.Request) -> web.Response:
     detected from the title). Book file option: replace (a book already in the library; default false)."""
     from .app import CONFIG_KEY
     from .bookfile import SUFFIX
+    from .permissions import forbidden, is_tester
+
+    if is_tester(request):
+        return forbidden("Testers can't add books")
 
     cfg = request.app[CONFIG_KEY]
     options: dict = {}
