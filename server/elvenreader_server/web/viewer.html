@@ -977,6 +977,32 @@ async function bookSettingsView(id) {
   const flash = (el, t) => { el.textContent = t; setTimeout(() => { if (el.textContent === t) el.textContent = ""; }, 4000); };
   const extrasOpen = { book: false, series: false };  // kept across re-renders (switching a voice re-renders the page)
   const charState = {};  // the character panel's folded profile and the series, across openings
+  let bsTimer = null, bsBusy = false;
+  function bsCleanup() {
+    clearTimeout(bsTimer);
+    document.removeEventListener("visibilitychange", bsOnResume);
+    window.removeEventListener("online", bsOnResume);
+  }
+  function bsSchedule() {
+    clearTimeout(bsTimer);
+    const el = $("#bs");
+    if (!el || !el.isConnected || !location.pathname.endsWith("/settings")) { bsCleanup(); return; }
+    if (!bsBusy || document.visibilityState !== "visible") return;
+    bsTimer = setTimeout(bsPoll, 8000);
+  }
+  async function bsPoll() {
+    const el = $("#bs");
+    if (!el || !el.isConnected || !location.pathname.endsWith("/settings")) { bsCleanup(); return; }
+    if (!bsBusy || document.visibilityState !== "visible") return;
+    try { await render(); } catch (_) { bsSchedule(); }
+  }
+  function bsOnResume() {
+    const el = $("#bs");
+    if (!el || !el.isConnected || !location.pathname.endsWith("/settings")) { bsCleanup(); return; }
+    if (bsBusy && document.visibilityState === "visible") bsPoll();
+  }
+  document.addEventListener("visibilitychange", bsOnResume);
+  window.addEventListener("online", bsOnResume);
 
   async function render() {
     const [script, info, names, seriesAll, voices, pron, bookFile] = await Promise.all([
@@ -1238,7 +1264,8 @@ async function bookSettingsView(id) {
           h("span", { class: "small muted speechmsg" })),
         note("For when the book still sounds like voices you have since changed: lines already made keep the voice they " +
           "were made with until they are made again. Pages open on other devices may still play what they fetched ahead; reload them."))]));
-    if (BUSY.includes(st.status)) setTimeout(() => { if (location.pathname.endsWith("/settings")) render().catch(() => {}); }, 8000);
+    bsBusy = BUSY.includes(st.status);
+    bsSchedule();
   }
   render().catch(e => tokenScreen.shown || $("#bs").replaceChildren(h("p", {}, "Error: " + e.message)));
 }
@@ -1688,7 +1715,7 @@ async function queueView() {
     h("div", { class: "serieslist", id: "queue" }, h("p", { class: "muted" }, "Loading\u2026")));
   if (!ME.owner) { $("#queue").replaceChildren(h("p", {}, "Only the admin manages the analysis queue. " +
     "Your books show how their analysis is going in your library.")); return; }
-  let timer = null, dragging = null, paint = () => {};
+  let timer = null, dragging = null, loaded = false, paint = () => {};
   const minutes = (words) => Math.max(1, Math.round((words || 0) / 1800));  // ~1,800 words a minute with the whole GPU
   const duration = (s) => s < 60 ? `${Math.round(s)} s` : s < 3600 ? `${Math.floor(s / 60)} min`
     : `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min`;
@@ -1709,6 +1736,7 @@ async function queueView() {
     (current ? " (it stops after its current batch/step and continues where it stopped when its turn comes)" : ""),
     onclick: () => post(path) }, "\u2913");
   function render(q) {
+    loaded = true;
     const nvQueued = q.narrator_queued || [];
     paint = coverSheet([...(q.current ? [q.current] : []), ...q.queued, ...q.casting, ...nvQueued], 120);
     const el = $("#queue");
@@ -1805,10 +1833,38 @@ async function queueView() {
       ...(nvQueued.length ? [h("div", {}, ...nvQueued.map(nvRow))] : [])].filter(Boolean));
     refreshSoon();
   }
-  function refreshSoon() { clearTimeout(timer); timer = setTimeout(refresh, 5000); }
+  function cleanup() {
+    clearTimeout(timer);
+    document.removeEventListener("visibilitychange", onResume);
+    window.removeEventListener("online", onResume);
+  }
+  function refreshSoon() {
+    clearTimeout(timer);
+    const el = $("#queue");
+    if (!el || !el.isConnected) { cleanup(); return; }
+    if (document.visibilityState !== "visible") return;
+    timer = setTimeout(refresh, 5000);
+  }
+  function onResume() {
+    const el = $("#queue");
+    if (!el || !el.isConnected) { cleanup(); return; }
+    if (document.visibilityState === "visible") refresh();
+  }
+  document.addEventListener("visibilitychange", onResume);
+  window.addEventListener("online", onResume);
   async function refresh() {
-    if (dragging) return refreshSoon();
-    try { render(await get("/api/queue")); } catch (e) { if (!tokenScreen.shown) $("#queue").replaceChildren(h("p", {}, "Error: " + e.message)); }
+    const el = $("#queue");
+    if (!el || !el.isConnected) { cleanup(); return; }
+    if (dragging || document.visibilityState !== "visible") return refreshSoon();
+    try {
+      render(await get("/api/queue"));
+    } catch (e) {
+      if (tokenScreen.shown) return;
+      if (!loaded && document.visibilityState === "visible") {
+        el.replaceChildren(h("p", {}, "Error: " + e.message));
+      }
+      refreshSoon();
+    }
   }
   refresh();
 }
