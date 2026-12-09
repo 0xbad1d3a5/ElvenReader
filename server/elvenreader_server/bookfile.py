@@ -15,8 +15,8 @@ another client. Layout (a zip, written append-only; see zipappend.py):
     analysis/segments.jsonl       the spoken units in reading order (see segments())
     analysis/pronunciations.json  the pronunciation entries that apply to the book
     voices/<id>.json, <id>.wav    every voice the book uses: description, reference clip and its transcript
-    audio/index.json              {segment id: {entry, duration, rate, voice, engine, key, content}}
-    audio/c<chapter>/<id>.opus    speech made so far, Ogg Opus mono, one clip per segment
+    audio/index.json              {segment id: {entry, duration, rate, bitrate, voice, engine, key, content}}
+    audio/c<chapter>/<id>.opus    speech made so far, Ogg Opus mono 64 kbit/s, one clip per segment
     source/book.epub              the original EPUB
     x-server/script.json, meta.json   the server's own records, so an import loses nothing; readers ignore x-*
 
@@ -40,7 +40,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from .audio import normalize
+from .audio import OPUS_BITRATE, normalize
 from .text import MAX_TEXT_CHARS, clean_text, engine_text, is_speakable, trailing_pause_ms
 from .zipappend import AppendZip, ZipFormatError
 
@@ -51,7 +51,6 @@ SUFFIX = ".elvenbook"
 MIMETYPE = b"application/x-elvenbook"
 FORMAT = "elvenbook"
 FORMAT_VERSION = 1
-OPUS_BITRATE = "32k"  # mono speech; the website gets 64k, encoded on the fly
 CLIPS_PER_COMMIT = 300
 COMPACT_MIN_DEAD = 16 << 20
 COMPACT_DEAD_SHARE = 0.25
@@ -269,10 +268,11 @@ def file_path(app: web.Application, book_id: str) -> Path:
     return app[DRAMA_STORE_KEY].dir(book_id) / FILE_NAME
 
 
-def stored_clip(app: web.Application, book_id: str, key: str) -> tuple[int, bytes] | None:
-    """The clip with this cache key from the book's file, as PCM (sample rate, bytes); None if it has none.
-    No lock: a commit only appends, so the file as last opened stays readable; after a compaction the
-    file's stamp changes and it is opened again (a read caught mid-swap fails its CRC check and gives None)."""
+def stored_opus(app: web.Application, book_id: str, key: str) -> tuple[int, float, bytes] | None:
+    """The clip with this cache key from the book's file as raw Ogg Opus (sample rate, duration_s, bytes);
+    None if it has none. No lock: a commit only appends, so the file as last opened stays readable; after a
+    compaction the file's stamp changes and it is opened again (a read caught mid-swap fails its CRC check
+    and gives None)."""
     try:
         path = file_path(app, book_id)
     except ValueError:
@@ -296,8 +296,17 @@ def stored_clip(app: web.Application, book_id: str, key: str) -> tuple[int, byte
         return None
     if data is None:
         return None
+    return int(hit["rate"]), float(hit.get("duration") or 0.0), data
+
+
+def stored_clip(app: web.Application, book_id: str, key: str) -> tuple[int, bytes] | None:
+    """The clip with this cache key from the book's file, decoded to PCM (sample rate, bytes); None if absent."""
+    got = stored_opus(app, book_id, key)
+    if got is None:
+        return None
+    rate, _, data = got
     try:
-        return hit["rate"], decode_opus(data, hit["rate"])
+        return rate, decode_opus(data, rate)
     except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
         logger.warning("%s: could not decode a stored clip: %s", book_id, exc)
         return None
@@ -415,6 +424,17 @@ def sync(app: web.Application, book_id: str, max_clips: int = CLIPS_PER_COMMIT, 
                     if old is not None:
                         new_index[seg["id"]] = old
                     continue
+                # Prefer already-encoded 64k Opus from cache so each clip is only encoded once.
+                got_opus = cache.peek_opus(r.key)
+                if got_opus is not None:
+                    rate, duration_s, data = got_opus
+                    name = f"audio/c{seg['chapter']}/{seg['id']}.opus"
+                    writes[name] = (data, False)
+                    new_index[seg["id"]] = {"entry": name, "duration": round(duration_s, 3), "rate": rate,
+                                            "bitrate": OPUS_BITRATE, "voice": r.voice.id, "engine": r.engine,
+                                            "key": r.key, "content": r.content}
+                    clips += 1
+                    continue
                 got = cache.peek(r.key)
                 if got is not None:
                     rate, pcm = got
@@ -429,8 +449,8 @@ def sync(app: web.Application, book_id: str, max_clips: int = CLIPS_PER_COMMIT, 
                         name = f"audio/c{seg['chapter']}/{seg['id']}.opus"
                         writes[name] = (data, False)
                         new_index[seg["id"]] = {"entry": name, "duration": round(len(pcm) / 2 / rate, 3), "rate": rate,
-                                                "voice": r.voice.id, "engine": r.engine, "key": r.key,
-                                                "content": r.content}
+                                                "bitrate": OPUS_BITRATE, "voice": r.voice.id, "engine": r.engine,
+                                                "key": r.key, "content": r.content}
                         clips += 1
                         continue
             if old is not None and (old.get("content") == r.content or keep_audio):
@@ -470,24 +490,27 @@ def sync(app: web.Application, book_id: str, max_clips: int = CLIPS_PER_COMMIT, 
                 "compacted": compacted, **({"error": encode_error} if encode_error else {})}
 
 
-def forget(app: web.Application, book_id: str, segment_ids) -> list[str]:
+def forget(app: web.Application, book_id: str, segment_ids, *, compact: bool = False) -> list[str]:
     """Drop these passages' speech from the book file and the audio cache, so it is made again when they are next
     played: a take the speech checks let through before they were made stricter (one of Kirito's lines stopped
     before its last sentence; '"paper"' came out "tap heaper"). Speech only in the cache so far (not yet in the
-    book file) is dropped too. Returns the passages that had speech."""
+    book file) is dropped too. Passing segment_ids=None forgets every clip in the book (including any orphaned
+    entries in audio/index.json). Returns the passages that had speech."""
     from .app import CACHE_KEY
     from .dramatize import DRAMA_STORE_KEY, ScriptStore
 
     st = _state(app)
     path = file_path(app, book_id)
-    wanted = list(dict.fromkeys(segment_ids))
+    drop_all = segment_ids is None
+    wanted = None if drop_all else list(dict.fromkeys(segment_ids))
+    wanted_set = None if drop_all else set(wanted)
     cached = []
     store = app[DRAMA_STORE_KEY]
     book = store.book(book_id)
     if book is not None:
         renderer = Renderer(app, book_id, book)
         for seg in segments(book, ScriptStore.public(store.script(book_id))):
-            if seg["id"] in wanted and (r := renderer.render(seg)) is not None and app[CACHE_KEY].has(r.key):
+            if (drop_all or seg["id"] in wanted_set) and (r := renderer.render(seg)) is not None and app[CACHE_KEY].has(r.key):
                 app[CACHE_KEY].discard(r.key)
                 cached.append(seg["id"])
     with st.lock(book_id):
@@ -495,12 +518,16 @@ def forget(app: web.Application, book_id: str, segment_ids) -> list[str]:
             return cached
         z = AppendZip.open(path)
         index = json.loads(z.read("audio/index.json")) if "audio/index.json" in z else {}
-        gone = [sid for sid in wanted if sid in index]
+        gone = list(index) if drop_all else [sid for sid in wanted if sid in index]
         if not gone:
+            if compact and z.dead > 0:
+                z.compact()
+                st.readers.pop(book_id, None)
             return cached
         for sid in gone:
             app[CACHE_KEY].discard(index[sid]["key"])
-        kept = {sid: v for sid, v in index.items() if sid not in gone}
+        gone_set = set(gone)
+        kept = {} if drop_all else {sid: v for sid, v in index.items() if sid not in gone_set}
         live = {v.get("entry") for v in kept.values()}
         deletes = {index[sid]["entry"] for sid in gone if index[sid].get("entry") in z} - live
         writes = {"audio/index.json": (_json_bytes(kept), True)}
@@ -509,8 +536,10 @@ def forget(app: web.Application, book_id: str, segment_ids) -> list[str]:
             manifest.update(voiced=len(kept), updated=round(time.time()))
             writes["manifest.json"] = (json.dumps(manifest, ensure_ascii=False, indent=1).encode("utf-8"), True)
         z.commit(writes, deletes, meta={"format": FORMAT})
+        if (compact and z.dead > 0) or (z.size and z.dead > max(COMPACT_MIN_DEAD, z.size * COMPACT_DEAD_SHARE)):
+            z.compact()
         st.readers.pop(book_id, None)
-    logger.info("%s: speech of %s forgotten; made again when played", book_id, ", ".join(gone))
+    logger.info("%s: speech of %d passage(s) forgotten; made again when played", book_id, len(gone))
     return list(dict.fromkeys(cached + gone))
 
 
@@ -769,12 +798,8 @@ async def file_forget(request: web.Request) -> web.Response:
     if not can_book(request, book_id):
         return web.json_response({"error": "That book isn't in your library"}, status=403)
     if isinstance(body, dict) and body.get("all") is True:
-        # Every passage: the whole book is read again with the voices as they are now.
-        from .dramatize import ScriptStore
-
-        store = request.app[DRAMA_STORE_KEY]
-        ids = [s["id"] for s in segments(store.book(book_id), ScriptStore.public(store.script(book_id)))]
-        gone = await asyncio.to_thread(forget, request.app, book_id, ids)
+        # Every passage: the whole book is read again with the voices as they are now, and dead bytes are compacted.
+        gone = await asyncio.to_thread(forget, request.app, book_id, None, compact=True)
         return web.json_response({"forgotten": gone})
     ids = body.get("segments") if isinstance(body, dict) else None
     if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids) or not 0 < len(ids) <= 10000:

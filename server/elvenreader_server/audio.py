@@ -357,10 +357,12 @@ def wav_bytes(pcm: bytes, sample_rate: int) -> bytes:
 
 # ---------------------------------------------------------------- compressed delivery
 
-# What the website asks for: speech in Opus at 64 kbit/s is indistinguishable from the 24 kHz PCM it comes
-# from for listening, at about a sixth of the size; MP3 is the fallback for browsers without Ogg Opus.
+# What the website and book files use: speech in Opus at 64 kbit/s mono is indistinguishable from the raw PCM
+# it comes from for listening, at a fraction of the size; MP3 is the fallback for browsers without Ogg Opus.
+OPUS_BITRATE = "64k"
+OPUS_CONTENT_TYPE = "audio/ogg; codecs=opus"
 FORMATS = {
-    "opus": (["-c:a", "libopus", "-b:a", "64k", "-f", "ogg"], "audio/ogg; codecs=opus"),
+    "opus": (["-c:a", "libopus", "-b:a", OPUS_BITRATE, "-f", "ogg"], OPUS_CONTENT_TYPE),
     "mp3": (["-c:a", "libmp3lame", "-b:a", "96k", "-f", "mp3"], "audio/mpeg"),
 }
 

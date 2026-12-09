@@ -1760,7 +1760,7 @@ async function pronunciationsDialog(opts = {}) {
     return (before + text.slice(at, at + t.length) + after).replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "") || t;
   };
   async function say(btn, text, extra) {
-    const body = { text, format: TTS_FORMAT || undefined };
+    const body = { text, format: TTS_FORMAT || undefined, sentence_pause_ms: 0 };
     if (book) body.book = book;
     if (opts.voice) body.voice = opts.voice;
     if (extra) body.extra_pronunciations = extra;
@@ -1842,7 +1842,7 @@ async function pronunciationsView() {
     paint();
   }
   const listen = async (btn, e) => {
-    const body = { text: e.term, format: TTS_FORMAT || undefined, book: e.book || undefined,
+    const body = { text: e.term, format: TTS_FORMAT || undefined, sentence_pause_ms: 0, book: e.book || undefined,
       extra_pronunciations: [{ term: e.term, respelling: e.respelling, phonemes: e.phonemes, case_sensitive: e.case_sensitive }] };
     try { playUrl(speechUrl(await whileMaking(btn, () => api("POST", "/api/tts", body)))); } catch (err) { alert(err.message); }
   };
@@ -2192,7 +2192,7 @@ async function openVoiceEditor(voiceId, ctx = {}) {
       field("testText", {}, "Stop! Don't you dare take another step, or I'll make you regret it."),
       h("div", { class: "line" }, field("testDelivery", { placeholder: "delivery, e.g. shouting", style: { width: "14em" } }),
         h("button", { onclick: (e) => making(e.currentTarget, async () => {
-          const body = { text: ui.testText.value.trim(), voice: v.id };
+          const body = { text: ui.testText.value.trim(), voice: v.id, sentence_pause_ms: 0 };
           if (ui.testDelivery.value.trim()) body.delivery = ui.testDelivery.value.trim();
           if (v.language) body.language = v.language;
           if (TTS_FORMAT) body.format = TTS_FORMAT;
@@ -2342,7 +2342,7 @@ async function characterLinesView(bookId, cid) {
     const language = LANGS[(book.language || "en").slice(0, 2).toLowerCase()] || null;
     const play = async (btn, qid, text) => {
       const line = script.lines[qid] || {};
-      const body = { text: line.say || text, book: bookId };
+      const body = { text: line.say || text, book: bookId, sentence_pause_ms: 0 };
       if (c.voice) body.voice = c.voice;
       if (line.delivery) body.delivery = line.delivery;
       if (line.guidance != null) body.guidance = line.guidance;
@@ -3118,15 +3118,46 @@ async function bookView(id) {
   // This page as a reader: with each passage it asks for, it says where it is playing, so the PC makes the passage
   // someone needs next first when several people are reading (app._urgency).
   const reader = Math.random().toString(36).slice(2, 12);
-  // `units`: the passages to read from (the next chapter's, while this one ends); `seq` where they come in the order
-  // of listening.
-  function unitRequest(i, playing, units = st.units, seq = i) {
+  // Client-side inter-segment pauses (matches text.py trailing_pause_ms and bookfile.py pause constants),
+  // so /api/tts can return cached/stored 64k Opus bytes directly without server-side silence baking.
+  const PAUSE_CLOSERS = "\"'\u201d\u2019\u00bb)]}\u300d\u300f";
+  const PAUSE_SENTENCE_END = ".!?\u2026\u3002\uff01\uff1f";
+  const PAUSE_CLAUSE_END = ",;:\u2014\u2013\u3001\uff0c\uff1b\uff1a";
+  function trailingPauseMs(text, baseMs) {
+    let t = (text || "").replace(/[\u00ad\u200b\u200c\u200d\u2060\ufeff]/g, "").trimEnd();
+    while (t.length && PAUSE_CLOSERS.includes(t[t.length - 1])) t = t.slice(0, -1);
+    t = t.trimEnd();
+    if (!t) return 0;
+    const ch = t[t.length - 1];
+    if (PAUSE_SENTENCE_END.includes(ch)) return baseMs;
+    if (PAUSE_CLAUSE_END.includes(ch) || ch === "-") return Math.floor(baseMs / 3);
+    return 0;
+  }
+  function unitPauseMs(i, units = st.units) {
     const u = units[i], next = units[i + 1];
     // A longer pause before a new scene (bookfile.SCENE_BREAK_PAUSE_MS).
     const scene = next && (next.pi !== u.pi || next.ci !== u.ci) && (st.book.chapters[next.ci].breaks || []).includes(next.pi);
-    const req = { text: u.text, book: st.id,
-      sentence_pause_ms: next && next.pi === u.pi && next.ci === u.ci ? 120 : scene ? 1200 : 450,
-      reader, seq, playing };
+    const base = next && next.pi === u.pi && next.ci === u.ci ? 120 : scene ? 1200 : 450;
+    return trailingPauseMs(u.text, base);
+  }
+  function waitPause(ms, session) {
+    if (ms <= 0 || st.session !== session) return Promise.resolve();
+    return new Promise(res => {
+      const finish = () => {
+        if (st.cancelPause === cancel) st.cancelPause = null;
+        res();
+      };
+      const timer = setTimeout(finish, ms);
+      const cancel = () => { clearTimeout(timer); finish(); };
+      st.cancelPause = cancel;
+    });
+  }
+
+  // `units`: the passages to read from (the next chapter's, while this one ends); `seq` where they come in the order
+  // of listening.
+  function unitRequest(i, playing, units = st.units, seq = i) {
+    const u = units[i];
+    const req = { text: u.text, book: st.id, sentence_pause_ms: 0, reader, seq, playing };
     if (st.language) req.language = st.language;
     if (TTS_FORMAT) req.format = TTS_FORMAT;
     if (u.voice || st.narrator) req.voice = u.voice || st.narrator;
@@ -3271,6 +3302,10 @@ async function bookView(id) {
         continue;  // a clip it can't play: on to the next
       }
       await new Promise(res => { st.audio.onended = res; st.audio.onpause = res; st.audio.onerror = res; });
+      if (st.session !== session) return;
+      if (st.audio.ended && (k + 1 < st.units.length || (!sleepAtChapterEnd() && st.chapter + 1 < st.book.chapters.length))) {
+        await waitPause(unitPauseMs(k), session);
+      }
     }
     if (st.session !== session) return;
     if (!st.audio.ended && st.units.length) { stopPlayback(); return; }  // paused on the last passage
@@ -3280,6 +3315,7 @@ async function bookView(id) {
 
   function stopPlayback() {
     st.session = null;
+    if (st.cancelPause) st.cancelPause();
     st.audio.pause();
     if (!st.continuing && keepAliveAudio) keepAliveAudio.pause();
     if (!st.continuing) screenAwake(false);

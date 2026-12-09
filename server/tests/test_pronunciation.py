@@ -129,6 +129,18 @@ def test_audio_cache_roundtrip_and_prune(tmp_path):
     assert cache.get(k2) == (16000, b"\x02\x00" * 1000)
     assert cache.stats()["bytes"] <= 3000
 
+    # Opus cache roundtrip, discard, and unified pruning
+    k3, k4 = cache_key(a=3), cache_key(a=4)
+    cache.put_opus(k3, 48000, 1.25, b"OggS" + b"\x03" * 900)
+    assert cache.has(k3) and cache.has_opus(k3) and cache.peek(k3) is None
+    assert cache.peek_opus(k3) == (48000, 1.25, b"OggS" + b"\x03" * 900)
+    assert cache.get_opus(k3) == (48000, 1.25, b"OggS" + b"\x03" * 900)
+    cache.discard(k3)
+    assert not cache.has(k3) and cache.peek_opus(k3) is None
+    cache.put_opus(k4, 48000, 2.0, b"OggS" + b"\x04" * 2000)
+    assert cache.get_opus(k4) == (48000, 2.0, b"OggS" + b"\x04" * 2000)
+    assert cache.stats()["bytes"] <= 3000
+
 
 def test_series_entries_apply_to_their_series_and_books_win():
     entries = [

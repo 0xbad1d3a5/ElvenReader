@@ -510,8 +510,10 @@ It is a storage format: the website never downloads it, it uses the API as befor
 The server brings each book's file up to date every 5 minutes (`book_file_sync_s`; not while the book
 is being analysed): new speech is added, and passages whose words, speaker, delivery or voice changed
 lose their old speech. Speech made with another speech model is kept until the new model has read the
-passage. The sentence cache (`data\cache`) holds a few GB and forgets old speech; the book file keeps
-it, and the server plays it from there (`X-Cache: file`).
+passage. The sentence cache (`data\cache`) holds a few GB of single-encoded 64 kbit/s Opus clips (and
+PCM for streaming/custom requests) and forgets old speech; the book file keeps the same 64 kbit/s Opus
+bytes permanently, and the server serves them directly from there (`X-Cache: file`) without decoding or
+re-encoding.
 
 Inside, it is a zip that is only ever appended to: new speech is written after the end of the file in
 batches, with a fresh table of contents, and the bytes before never change, so an interrupted write
@@ -530,8 +532,8 @@ zip library that uses the central directory (Python's `zipfile`, libzip, zip.js,
 | `analysis/segments.jsonl` | The spoken passages in reading order, as the reader plays them: `id`, `chapter`, `paragraph`, `start`/`end` in the paragraph, `kind` (`narration`/`quote`), `text` (as spoken: a quotation's `say` when it has one), `speaker`, `voice`, `delivery`, `pause_ms` (silence after it), `speakable` |
 | `analysis/pronunciations.json` | The pronunciation fixes that apply to the book |
 | `voices/<id>.json`, `.wav` | Each voice the book uses: name, description, transcript, seed, reference clip |
-| `audio/index.json` | Passage id → `entry`, `duration`, `rate`, `voice`, `engine`, `key` (the cache key), `content` |
-| `audio/c<chapter>/<id>.opus` | Speech, Ogg Opus mono 32 kbit/s, one file per passage (about 14 MB per hour) |
+| `audio/index.json` | Passage id → `entry`, `duration`, `rate`, `bitrate` (`64k`), `voice`, `engine`, `key` (the cache key), `content` |
+| `audio/c<chapter>/<id>.opus` | Speech, Ogg Opus mono 64 kbit/s, one file per passage (about 29 MB per hour, single-encoded and served directly without transcoding) |
 | `source/book.epub` | The original EPUB |
 | `x-server/…` | The server's own records, so importing loses nothing; readers ignore `x-*` (`script.json`, `meta.json`, `bookmarks.json`: each user's place) |
 
@@ -713,9 +715,11 @@ with `scripts\add_scene_breaks.py --narration`.
   That is kept as a correction, so analysing again keeps it, and reported as *Wrong narrator*.
   The same menu opens the narrating character's voice. While a passage plays, the next 10 are already being made on the PC; jumping
   elsewhere cancels the ones you won't hear. Sentences already
-  synthesized come from the server's cache, so re-listening is instant. Speech reaches the
-  browser as Ogg Opus at 64 kbit/s (MP3 where the browser can't play Opus), about a sixth of the
-  raw 24 kHz audio: roughly 30 MB per hour of listening instead of 170 MB.
+  synthesized come from the server's cache or `.elvenbook` file, so re-listening is instant. Speech is
+  encoded once to Ogg Opus mono at 64 kbit/s (roughly 29 MB per hour; MP3 is available as a fallback
+  where the browser can't play Opus) and served directly from cache or `.elvenbook` without re-encoding;
+  inter-passage pauses (120 ms within a paragraph, 450 ms between paragraphs, 1.2 s at scene breaks) are
+  applied client-side in the reader.
 * **Editing:** each speaker tag shows the speaker and the delivery, each with a dot meter for how
   sure the analysis was: one braille character with a dot per eighth, from ⡀ (up to 12.5%) to ⣿
   (over 87.5%), with the exact figure on hover. The speaker's meter comes after the name and each
@@ -1354,7 +1358,7 @@ All `/api/*` routes except `/api/ping` need `Authorization: Bearer <token>`.
 | `GET/PATCH /api/voices/{id}` · `PUT /api/voices/{id}/audio` · `GET /api/voices/{id}/history/{stamp}/audio` · `POST /api/voices/{id}/history/{stamp}/restore` · `POST /api/voices/{id}/duplicate` · `GET /api/books/{id}/characters/{id}/past-voices` | Voice editor: details, history (earlier versions, with `stamp`) and users · edit name/description/language/seed/transcript · new reference (multipart `audio`, `start`, `end`, `ref_text`; transcribed when empty) · an earlier version's clip · bring an earlier version back (the current one is kept as a version) · copy (`{book, character}` assigns the copy) · a character's past voices, newest first, at most 3 (`version`: an earlier version of their voice; `voice`: a voice they had before). |
 | `POST /api/voices/{id}/design` · `GET /api/voice-candidates/{c}/audio` · `POST /api/voices/{id}/design/{c}` · `POST /api/transcribe` | Design candidates `{description, engine?, count?, text?, seeds?, age?}` (`age` -1/1: one age group younger/older; returns the new `description`, `age_from`, `age_to`) · listen · keep one · Whisper transcript of an uploaded clip. |
 | `GET/POST /api/pronunciations` · `PATCH/DELETE /api/pronunciations/{id}` | Dictionary: `GET ?book=` (that book's, its series' and its users' entries: `book`, `series`, `user`, with `users`) or `?series=` (the series' and your own), or `?all=1` (the Pronunciations page: `entries` with `can_edit`, `users`' names, `books` with title and series, and their `series` with `can_edit`); `POST {term, respelling?, phonemes?, case_sensitive?, scope: "series"\|"book"\|"user", book?, series?}` (`series` scope with a `book` = that book's series, the default; `user` = every book in your library). |
-| `POST /api/tts` | Body `{text, voice?, language?, speed?, delivery?, seed?, guidance?, temperature?, book?, sentence_pause_ms?, extra_pronunciations?, cache?, format?}` (`guidance`: 1–4, `temperature`: 0.7–1.3, for engines that take them; the engine's defaults otherwise). By default chunked **PCM16LE mono** as it is made, rate in `X-Sample-Rate`; `format: "opus"` (Ogg Opus 64 kbit/s, what the website uses) or `"mp3"` (96 kbit/s, for browsers without Opus) returns the whole passage compressed, about 18% / 25% of the PCM size. `X-Cache: hit/miss/file` (`file`: from the book's `.elvenbook`). Errors before audio are JSON; closing the connection cancels synthesis. |
+| `POST /api/tts` | Body `{text, voice?, language?, speed?, delivery?, seed?, guidance?, temperature?, book?, sentence_pause_ms?, extra_pronunciations?, cache?, format?}` (`guidance`: 1–4, `temperature`: 0.7–1.3, for engines that take them; the engine's defaults otherwise). By default chunked **PCM16LE mono** as it is made, rate in `X-Sample-Rate`; `format: "opus"` (Ogg Opus mono 64 kbit/s, what the website uses) at `speed: 1.0` with `sentence_pause_ms: 0` single-encodes once and serves cached or `.elvenbook` `.opus` bytes directly without decoding or re-encoding; `"mp3"` (96 kbit/s, for browsers without Opus), non-1.0 speeds, and server-side pauses decode/process on demand. `X-Cache: hit/miss/file` (`file`: from the book's `.elvenbook`). Errors before audio are JSON; closing the connection cancels synthesis. |
 | `POST /api/library/import` | Add a book: multipart `epub` (or `book`) file (any device; what the website uses), or `{"path": ...}` (from the PC only, for `process_book.py`). The file is an EPUB or a book file (`.elvenbook`). EPUB options `analyze`, `cast` (default true), `reanalyze`, `engine`, `series` (default: from the title); book file option `replace` (409 without it if the book is in the library). |
 | `GET /api/books/{id}/file` · `POST /api/books/{id}/file/sync` · `POST /api/books/{id}/file/forget` | The book file's `size`, `dead` bytes, `generation`, `segments` and `voiced` · bring it up to date now (returns what was written) · `{segments: [passage ids]}` or `{all: true}`: drop their speech (every passage's) from the book file and the cache (also speech only in the cache so far), so it is made again when played (returns `forgotten`). |
 | `GET /api/books` · `GET /api/books/{id}` · `GET /api/books/{id}/cover` | Books with analysis/cast status, `can_edit` (whether this user may change it) and this user's `bookmark` (chapter, title, percent) · a book's paragraphs, quotations and pictures · its cover (`?w=120\|240\|400\|800` for a thumbnail). |

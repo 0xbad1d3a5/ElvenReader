@@ -165,6 +165,7 @@ async def test_speech_goes_into_the_book_file_and_comes_back_from_it(client, tmp
         assert stored[0]["voice"] == "bob" and stored[0]["speakable"]
         index = json.loads(z.read("audio/index.json"))
         assert set(index) == {"c0p0n0", "c0p1q0", "c0p1n0"}
+        assert index["c0p1q0"]["bitrate"] == "64k"
         assert z.read(index["c0p1q0"]["entry"]).startswith(b"OPUS")
         assert {n for n in z.namelist() if n.startswith("voices/")} == {
             "voices/anna.json", "voices/anna.wav", "voices/bob.json", "voices/bob.wav"}
@@ -183,6 +184,8 @@ async def test_speech_goes_into_the_book_file_and_comes_back_from_it(client, tmp
     (tmp_path / "cache").mkdir()
     resp, body = await speak(client, segs[1])
     assert resp.headers["X-Cache"] == "file" and body == expected
+    assert app[CACHE_KEY].peek(index["c0p1q0"]["key"]) is None  # decoded lossy PCM is never written to the PCM cache
+    assert app[CACHE_KEY].peek_opus(index["c0p1q0"]["key"]) is not None
     resp, _ = await speak(client, segs[1])
     assert resp.headers["X-Cache"] == "hit"  # and the cache has it again
 
@@ -480,3 +483,142 @@ async def test_each_user_keeps_their_own_place_in_a_book(client, tmp_path):
     assert set(bookmark.read_all(app, BOOK_ID)) == {owner["id"]}
     assert (await client.get(url, headers=her)).status == 401
     assert (await client.delete(f"/api/users/{owner['id']}", headers=AUTH)).status == 400
+
+
+async def test_single_encode_64k_opus_passthrough_and_fallbacks(client, tmp_path, monkeypatch):
+    from elvenreader_server import app as app_module
+    from elvenreader_server import audio
+
+    assert bookfile.OPUS_BITRATE == "64k" and audio.OPUS_BITRATE == "64k"
+
+    encode_calls: list[tuple[str, int]] = []
+    bookfile_encode_calls = 0
+    decode_calls = 0
+
+    async def fake_encode_audio(pcm: bytes, rate: int, fmt: str) -> tuple[bytes, str]:
+        encode_calls.append((fmt, len(pcm)))
+        if fmt == "opus":
+            return b"OggS-64K-" + pcm, audio.OPUS_CONTENT_TYPE
+        return b"ID3-MP3-" + pcm, "audio/mpeg"
+
+    def fake_bookfile_encode(pcm: bytes, rate: int) -> bytes:
+        nonlocal bookfile_encode_calls
+        bookfile_encode_calls += 1
+        return b"OggS-BF-" + pcm
+
+    def fake_bookfile_decode(data: bytes, rate: int) -> bytes:
+        nonlocal decode_calls
+        decode_calls += 1
+        assert data.startswith(b"OggS-64K-")
+        return data[len(b"OggS-64K-"):]
+
+    monkeypatch.setattr(app_module, "encode_audio", fake_encode_audio)
+    monkeypatch.setattr(bookfile, "encode_opus", fake_bookfile_encode)
+    monkeypatch.setattr(bookfile, "decode_opus", fake_bookfile_decode)
+
+    app = client.server.app
+    seg = bookfile.segments(BOOK, public())[1]  # "Hello there,"
+    req = {**unit_request(seg), "format": "opus", "sentence_pause_ms": 0}
+
+    # 1. Fresh synthesis: encoded once to 64k Opus, cached as .opus (not .pcm).
+    resp = await client.post("/api/tts", json=req, headers=AUTH)
+    opus_bytes = await resp.read()
+    assert resp.status == 200
+    assert resp.headers["Content-Type"] == audio.OPUS_CONTENT_TYPE
+    assert resp.headers["X-Encoding"] == "opus" and resp.headers["X-Cache"] == "miss"
+    assert opus_bytes.startswith(b"OggS-64K-")
+    assert len(encode_calls) == 1 and encode_calls[0][0] == "opus"
+    assert decode_calls == 0
+
+    # 2. bookfile.sync() reuses the exact cached .opus bytes with zero re-encoding and records bitrate: "64k".
+    r = bookfile.sync(app, BOOK_ID)
+    assert r["clips"] == 1 and r["voiced"] == 1
+    assert bookfile_encode_calls == 0
+    path = tmp_path / "books" / BOOK_ID / "book.elvenbook"
+    with zipfile.ZipFile(path) as z:
+        index = json.loads(z.read("audio/index.json"))
+        entry = index[seg["id"]]
+        assert entry["bitrate"] == "64k"
+        assert z.read(entry["entry"]) == opus_bytes
+    key = entry["key"]
+    assert app[CACHE_KEY].peek(key) is None  # PCM cache was not written
+    assert app[CACHE_KEY].peek_opus(key)[2] == opus_bytes
+
+    # 3. Direct passthrough from cache: zero encode, zero decode.
+    resp = await client.post("/api/tts", json=req, headers=AUTH)
+    assert resp.status == 200 and resp.headers["X-Cache"] == "hit"
+    assert await resp.read() == opus_bytes
+    assert len(encode_calls) == 1 and decode_calls == 0
+
+    # 4. Evict cache -> direct passthrough from .elvenbook: zero encode, zero decode, exact bytes, no PCM cache pollution.
+    shutil.rmtree(tmp_path / "cache")
+    (tmp_path / "cache").mkdir()
+    app[CACHE_KEY]._size = None
+    resp = await client.post("/api/tts", json=req, headers=AUTH)
+    assert resp.status == 200 and resp.headers["X-Cache"] == "file"
+    assert resp.headers["Content-Type"] == audio.OPUS_CONTENT_TYPE and resp.headers["X-Encoding"] == "opus"
+    assert await resp.read() == opus_bytes
+    assert len(encode_calls) == 1 and decode_calls == 0
+    assert app[CACHE_KEY].peek(key) is None
+    assert app[CACHE_KEY].peek_opus(key)[2] == opus_bytes
+
+    # 5. Fallback paths from .elvenbook (cache evicted): pcm, mp3, speed != 1.0, sentence_pause_ms > 0.
+    shutil.rmtree(tmp_path / "cache")
+    (tmp_path / "cache").mkdir()
+    app[CACHE_KEY]._size = None
+    expected_pcm = opus_bytes[len(b"OggS-64K-"):]
+
+    resp = await client.post("/api/tts", json={**unit_request(seg), "format": "pcm", "sentence_pause_ms": 0}, headers=AUTH)
+    assert resp.status == 200 and resp.headers["X-Cache"] == "file"
+    assert resp.headers["Content-Type"].startswith("audio/L16")
+    assert await resp.read() == expected_pcm
+    assert decode_calls == 1 and app[CACHE_KEY].peek(key) is None  # never pollutes PCM cache
+
+    resp = await client.post("/api/tts", json={**unit_request(seg), "format": "mp3", "sentence_pause_ms": 0}, headers=AUTH)
+    assert resp.status == 200 and resp.headers["X-Cache"] == "hit"
+    assert resp.headers["Content-Type"] == "audio/mpeg" and (await resp.read()).startswith(b"ID3-MP3-")
+    assert decode_calls == 2 and app[CACHE_KEY].peek(key) is None
+
+    resp = await client.post("/api/tts", json={**req, "speed": 1.5}, headers=AUTH)
+    assert resp.status == 200 and resp.headers["X-Cache"] == "hit" and resp.headers["X-Encoding"] == "opus"
+    assert decode_calls == 3 and app[CACHE_KEY].peek(key) is None
+
+    resp = await client.post("/api/tts", json={**req, "sentence_pause_ms": 600}, headers=AUTH)
+    paused_body = await resp.read()
+    assert resp.status == 200 and resp.headers["X-Cache"] == "hit" and len(paused_body) > len(opus_bytes)
+    assert decode_calls == 4 and app[CACHE_KEY].peek(key) is None
+
+    # Normal direct Opus request still hits untouched cached .opus with zero encode/decode!
+    enc_before, dec_before = len(encode_calls), decode_calls
+    resp = await client.post("/api/tts", json=req, headers=AUTH)
+    assert resp.status == 200 and resp.headers["X-Cache"] == "hit" and await resp.read() == opus_bytes
+    assert len(encode_calls) == enc_before and decode_calls == dec_before
+
+
+async def test_forget_all_clears_opus_cache_and_compacts_elvenbook(client, tmp_path, monkeypatch):
+    from elvenreader_server import app as app_module
+    from elvenreader_server import audio
+
+    async def fake_encode_audio(pcm: bytes, rate: int, fmt: str) -> tuple[bytes, str]:
+        return b"OggS-64K-" + pcm, audio.OPUS_CONTENT_TYPE
+
+    monkeypatch.setattr(app_module, "encode_audio", fake_encode_audio)
+    app = client.server.app
+    segs = bookfile.segments(BOOK, public())
+
+    for seg in segs[:2]:
+        resp = await client.post("/api/tts", json={**unit_request(seg), "format": "opus", "sentence_pause_ms": 0}, headers=AUTH)
+        assert resp.status == 200 and resp.headers["X-Cache"] == "miss"
+    bookfile.sync(app, BOOK_ID)
+    # One more clip only in the .opus cache (not synced yet).
+    resp = await client.post("/api/tts", json={**unit_request(segs[2]), "format": "opus", "sentence_pause_ms": 0}, headers=AUTH)
+    assert resp.status == 200 and resp.headers["X-Cache"] == "miss"
+
+    resp = await client.post(f"/api/books/{BOOK_ID}/file/forget", json={"all": True}, headers=AUTH)
+    assert resp.status == 200
+    assert sorted((await resp.json())["forgotten"]) == sorted(s["id"] for s in segs[:3])
+    status = await (await client.get(f"/api/books/{BOOK_ID}/file", headers=AUTH)).json()
+    assert status["voiced"] == 0 and status["dead"] == 0
+    for seg in segs[:3]:
+        resp = await client.post("/api/tts", json={**unit_request(seg), "format": "opus", "sentence_pause_ms": 0}, headers=AUTH)
+        assert resp.status == 200 and resp.headers["X-Cache"] == "miss"

@@ -8,6 +8,7 @@ import io
 import json
 import logging
 import re
+import subprocess
 import time
 from pathlib import Path
 from urllib.parse import quote, urlparse
@@ -18,7 +19,17 @@ from aiohttp import web
 from . import __version__
 from . import delivery as delivery_tags
 from .audio import FORMATS as AUDIO_FORMATS
-from .audio import EncodeError, SilenceTrimmer, noise_gap_db, normalize, tighten, time_stretch, wav_bytes
+from .audio import (
+    OPUS_CONTENT_TYPE,
+    EncodeError,
+    SilenceTrimmer,
+    noise_gap_db,
+    normalize,
+    pcm_duration_s,
+    tighten,
+    time_stretch,
+    wav_bytes,
+)
 from .audio import encode as encode_audio
 from .cache import AudioCache, cache_key
 from .config import ServerConfig
@@ -800,6 +811,22 @@ async def tts(request: web.Request) -> web.StreamResponse:
     elif fmt not in AUDIO_FORMATS:
         return _json_error(400, f"format must be pcm, {', '.join(AUDIO_FORMATS)}")
 
+    natural_speed = abs(speed - 1.0) < 0.01
+    direct_opus = fmt == "opus" and natural_speed and pause_ms == 0
+
+    def opus_response(data: bytes, rate: int, cache_state: str, content_type: str = OPUS_CONTENT_TYPE) -> web.Response:
+        return web.Response(
+            body=data,
+            headers={
+                "Content-Type": content_type,
+                "Cache-Control": "no-store",
+                "X-Sample-Rate": str(rate),
+                "X-Encoding": "opus",
+                **meta,
+                "X-Cache": cache_state,
+            },
+        )
+
     async def encoded(pcm: bytes, rate: int, cache_state: str) -> web.Response:
         """The whole utterance, compressed (or PCM when ffmpeg can't encode it)."""
         headers = {**meta, "X-Cache": cache_state}
@@ -822,21 +849,63 @@ async def tts(request: web.Request) -> web.StreamResponse:
             pcm = normalize(pcm, rate, plan.delivery)
         return pcm
 
-    cached = app[CACHE_KEY].get(plan.key) if use_cache else None
-    source = "hit"
-    if cached is None and use_cache and book_id:
-        from .bookfile import stored_clip
+    cache = app[CACHE_KEY]
+    if use_cache:
+        from .bookfile import decode_opus, stored_opus
 
-        # The cache keeps a few GB; every clip made for a book is also kept in its book file.
-        cached = await asyncio.to_thread(stored_clip, app, book_id, plan.key)
-        if cached is not None:
-            app[CACHE_KEY].put(plan.key, *cached)
-            source = "file"
-    if cached is not None:
-        rate, pcm = cached
-        pcm = finish(pcm, rate)  # clips cached before trimming and levelling existed
-        pcm = time_stretch(pcm, rate, speed) + bytes(int(rate * pause_ms / 1000) * 2)
-        return await encoded(pcm, rate, source)
+        if direct_opus:
+            # 1. Cached 64k Opus: serve the stored bytes directly (zero ffmpeg decode or re-encode).
+            got_opus = cache.get_opus(plan.key, count_miss=False)
+            if got_opus is not None:
+                rate, _, opus_bytes = got_opus
+                return opus_response(opus_bytes, rate, "hit")
+            # 2. Cached PCM (e.g. from an earlier PCM request): finish, encode once, store Opus, serve.
+            cached_pcm = cache.get(plan.key, count_miss=True)
+            if cached_pcm is not None:
+                rate, pcm = cached_pcm
+                pcm = finish(pcm, rate)
+                if pcm:
+                    try:
+                        opus_bytes, content_type = await encode_audio(pcm, rate, "opus")
+                    except EncodeError as exc:
+                        logger.warning("sending PCM: %s", exc)
+                    else:
+                        cache.put_opus(plan.key, rate, pcm_duration_s(pcm, rate), opus_bytes)
+                        return opus_response(opus_bytes, rate, "hit", content_type)
+                return web.Response(body=pcm, headers=_audio_headers(rate, **meta, **{"X-Cache": "hit"}))
+            # 3. Stored in .elvenbook: serve raw .opus bytes directly (zero ffmpeg), and warm .opus cache.
+            if book_id:
+                got_file = await asyncio.to_thread(stored_opus, app, book_id, plan.key)
+                if got_file is not None:
+                    rate, duration_s, opus_bytes = got_file
+                    cache.put_opus(plan.key, rate, duration_s, opus_bytes)
+                    return opus_response(opus_bytes, rate, "file")
+        else:
+            # Caller requested PCM, MP3, non-1.0 speed, or trailing pause:
+            cached_pcm = cache.get(plan.key, count_miss=False)
+            if cached_pcm is not None:
+                rate, pcm = cached_pcm
+                pcm = finish(pcm, rate)
+                pcm = time_stretch(pcm, rate, speed) + bytes(int(rate * pause_ms / 1000) * 2)
+                return await encoded(pcm, rate, "hit")
+            got_opus = cache.get_opus(plan.key, count_miss=True)
+            source = "hit"
+            if got_opus is None and book_id:
+                got_opus = await asyncio.to_thread(stored_opus, app, book_id, plan.key)
+                if got_opus is not None:
+                    source = "file"
+            if got_opus is not None:
+                rate, duration_s, opus_bytes = got_opus
+                try:
+                    pcm = await asyncio.to_thread(decode_opus, opus_bytes, rate)
+                except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                    logger.warning("%s: could not decode stored/cached clip: %s", book_id or "-", exc)
+                else:
+                    # Never write decoded lossy PCM into the PCM cache; only warm the raw .opus cache on file hit.
+                    if source == "file":
+                        cache.put_opus(plan.key, rate, duration_s, opus_bytes)
+                    pcm = time_stretch(pcm, rate, speed) + bytes(int(rate * pause_ms / 1000) * 2)
+                    return await encoded(pcm, rate, source)
 
     manager = app[ENGINES_KEY]
     if _str(body, "reader"):  # someone is listening to speech that has to be made: they count as a reader
@@ -910,15 +979,9 @@ async def tts(request: web.Request) -> web.StreamResponse:
         logger.info("client cancelled after %d bytes", sent)
         raise
 
-    if complete and full and use_cache:
-        full = bytearray(finish(bytes(full), rate))
-        app[CACHE_KEY].put(plan.key, rate, bytes(full))
-        if book_id:
-            from .bookfile import mark_dirty
-
-            mark_dirty(app, book_id)
+    finished_full = finish(bytes(full), rate) if complete and full else b""
     silence = bytes(int(rate * pause_ms / 1000) * 2) if sent and pause_ms else b""
-    audio_s = len(full) / 2 / rate
+    audio_s = len(finished_full or full) / 2 / rate
     total = time.perf_counter() - t0
     logger.info(
         "tts %s/%s %d chars -> %.1fs audio, first audio %s, total %.2fs (RTF %.2f)%s",
@@ -927,8 +990,40 @@ async def tts(request: web.Request) -> web.StreamResponse:
         total / audio_s if audio_s else 0, f", sent as {fmt}" if fmt else "",
     )
     if resp is None:
-        body = finish(bytes(out), rate)  # whole-utterance answers: no dead air, at the common loudness
-        return await encoded(body + silence, rate, "miss")
+        if direct_opus and finished_full:
+            try:
+                opus_bytes, content_type = await encode_audio(finished_full, rate, "opus")
+            except EncodeError as exc:
+                logger.warning("sending PCM: %s", exc)
+                if use_cache:
+                    cache.put(plan.key, rate, finished_full)
+                    if book_id:
+                        from .bookfile import mark_dirty
+
+                        mark_dirty(app, book_id)
+                return web.Response(body=finished_full, headers=_audio_headers(rate, **meta, **{"X-Cache": "miss"}))
+            if use_cache:
+                cache.put_opus(plan.key, rate, pcm_duration_s(finished_full, rate), opus_bytes)
+                if book_id:
+                    from .bookfile import mark_dirty
+
+                    mark_dirty(app, book_id)
+            return opus_response(opus_bytes, rate, "miss", content_type)
+        if complete and finished_full and use_cache:
+            cache.put(plan.key, rate, finished_full)
+            if book_id:
+                from .bookfile import mark_dirty
+
+                mark_dirty(app, book_id)
+        body_pcm = finished_full if natural_speed and finished_full else finish(bytes(out), rate)
+        return await encoded(body_pcm + silence, rate, "miss")
+
+    if complete and finished_full and use_cache:
+        cache.put(plan.key, rate, finished_full)
+        if book_id:
+            from .bookfile import mark_dirty
+
+            mark_dirty(app, book_id)
     if silence:
         await resp.write(silence)
     await resp.write_eof()
