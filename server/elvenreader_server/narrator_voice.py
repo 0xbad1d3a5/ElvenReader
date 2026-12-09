@@ -37,7 +37,13 @@ FEMALE_VOICE_NAME = "narrator myne"
 REMOTE_TTS_TIMEOUT = aiohttp.ClientTimeout(total=1800, sock_connect=30)
 REMOTE_RETRY_FIRST_S = 5.0
 REMOTE_RETRY_MAX_S = 120.0
-BATCH_SIZE = 100
+REMOTE_BATCH_SIZE = 64  # 4 workers (2 per GPU) x batch=16 on omnivoice-batch
+ENCODE_CONCURRENCY = 8
+BATCH_SIZE = 64
+
+
+class BatchUnsupportedError(Exception):
+    """Raised when a remote /v1/audio/speech endpoint does not accept list `input` batches."""
 
 
 def _json_bytes(obj) -> bytes:
@@ -326,6 +332,103 @@ async def synthesize_remote_piece(
             await backoff(f"Remote TTS returned unreadable WAV (HTTP {status}): {exc}")
 
 
+async def synthesize_remote_batch(
+    session: aiohttp.ClientSession,
+    url: str,
+    model: str,
+    owner: str,
+    texts: list[str],
+    ref_audio_b64: str,
+    ref_text: str | None,
+    language: str | None,
+    *,
+    on_failure: Callable[[str], None] | None = None,
+) -> list[tuple[int, bytes]]:
+    """Call POST <url>/audio/speech with a batch list `input` (omnivoice-batch contract).
+
+    Returns [(sample_rate, mono_pcm16_bytes), ...] in exact input order (empty bytes for empty items).
+    Raises BatchUnsupportedError on HTTP 400/422 or raw WAV response so callers can fall back cleanly.
+    """
+    if not texts:
+        return []
+    body: dict = {
+        "model": model,
+        "input": list(texts),
+        "response_format": "wav",
+        "ref_audio": ref_audio_b64,
+    }
+    if ref_text:
+        body["ref_text"] = ref_text
+    if language:
+        body["language"] = language
+    headers = {"X-Queue-Owner": owner} if owner else None
+    waits = 0
+
+    async def backoff(why: str) -> None:
+        nonlocal waits
+        delay = min(REMOTE_RETRY_MAX_S, REMOTE_RETRY_FIRST_S * 2 ** waits)
+        waits += 1
+        if on_failure:
+            on_failure(why)
+        logger.warning("%s; retrying in %.0f s", why, delay)
+        await asyncio.sleep(delay)
+
+    while True:
+        try:
+            async with session.post(f"{url}/audio/speech", json=body, headers=headers,
+                                    timeout=REMOTE_TTS_TIMEOUT) as r:
+                status = r.status
+                raw = await r.read()
+        except (asyncio.TimeoutError, OSError, ClientError) as exc:
+            await backoff(f"Remote TTS batch unreachable ({url}): {exc or type(exc).__name__}")
+            continue
+        if status == 429:
+            await backoff("Remote TTS batch at request limit (HTTP 429)")
+            continue
+        if status in (500, 502, 503, 504):
+            await backoff(f"Remote TTS batch HTTP {status}: {raw[:200].decode('utf-8', 'replace')}")
+            continue
+        if status in (400, 422):
+            raise BatchUnsupportedError(f"HTTP {status}: {raw[:200].decode('utf-8', 'replace')}")
+        if 400 <= status < 500:
+            raise RuntimeError(f"Remote TTS batch HTTP {status}: {raw[:300].decode('utf-8', 'replace')}")
+        if raw.startswith(b"RIFF"):
+            raise BatchUnsupportedError("Remote TTS returned raw WAV instead of batch JSON")
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as exc:
+            await backoff(f"Remote TTS batch returned unreadable JSON (HTTP {status}): {exc}")
+            continue
+        audio_list = payload.get("audio") if isinstance(payload, dict) else None
+        if not isinstance(audio_list, list) or len(audio_list) != len(texts):
+            await backoff(f"Remote TTS batch response length mismatch (got {len(audio_list) if isinstance(audio_list, list) else type(audio_list).__name__}, expected {len(texts)})")
+            continue
+        default_sr = int(payload.get("sample_rate") or 24000)
+        try:
+            out: list[tuple[int, bytes]] = []
+            for b64_wav in audio_list:
+                if not b64_wav:
+                    out.append((default_sr, b""))
+                    continue
+                wav_bytes = base64.b64decode(b64_wav)
+                out.append(parse_wav_pcm16(wav_bytes))
+            return out
+        except (ValueError, wave.Error, EOFError) as exc:
+            await backoff(f"Remote TTS batch returned unreadable WAV item: {exc}")
+
+
+def _finish_and_encode_opus(cfg: ServerConfig, rate: int, pcm: bytes) -> tuple[int, float, bytes]:
+    from .bookfile import encode_opus
+
+    if cfg.trim_silence and pcm:
+        pcm = tighten(pcm, rate)
+    if cfg.level_speech and pcm:
+        pcm = normalize(pcm, rate, None)
+    if not pcm:
+        return rate, 0.0, b""
+    return rate, pcm_duration_s(pcm, rate), encode_opus(pcm, rate)
+
+
 async def synthesize_remote_opus(
     session: aiohttp.ClientSession,
     cfg: ServerConfig,
@@ -339,8 +442,6 @@ async def synthesize_remote_opus(
     on_failure: Callable[[str], None] | None = None,
 ) -> tuple[int, float, bytes]:
     """Synthesize a segment via remote OmniVoice, apply tighten/normalize, and single-encode 64k mono Opus."""
-    from .bookfile import encode_opus
-
     pieces = split_for_synthesis(final_text, MAX_CHUNK_CHARS)
     rate = 24000
     pcm_parts: list[bytes] = []
@@ -351,14 +452,46 @@ async def synthesize_remote_opus(
         )
         pcm_parts.append(part)
     pcm = b"".join(pcm_parts)
-    if cfg.trim_silence and pcm:
-        pcm = tighten(pcm, rate)
-    if cfg.level_speech and pcm:
-        pcm = normalize(pcm, rate, None)
     if not pcm:
         return rate, 0.0, b""
-    opus_bytes = await asyncio.to_thread(encode_opus, pcm, rate)
-    return rate, pcm_duration_s(pcm, rate), opus_bytes
+    return await asyncio.to_thread(_finish_and_encode_opus, cfg, rate, pcm)
+
+
+def _pack_piece_batches(
+    missing: list[tuple[dict, str, str]],
+    max_pieces: int,
+) -> list[list[tuple[int, str, bool]]]:
+    """Pack missing segments' split pieces into batches of at most `max_pieces`.
+
+    Each entry is `(seg_idx, piece_text, is_last_piece_of_seg)`. Whole segments are kept together in one
+    batch whenever they fit, so every batch finishes on a clean segment boundary unless a single segment
+    exceeds `max_pieces`.
+    """
+    batches: list[list[tuple[int, str, bool]]] = []
+    cur: list[tuple[int, str, bool]] = []
+    for seg_idx, (_, final, _) in enumerate(missing):
+        pieces = split_for_synthesis(final, MAX_CHUNK_CHARS)
+        if not pieces:
+            continue
+        tagged = [(seg_idx, p, i == len(pieces) - 1) for i, p in enumerate(pieces)]
+        if len(tagged) <= max_pieces:
+            if cur and len(cur) + len(tagged) > max_pieces:
+                batches.append(cur)
+                cur = []
+            cur.extend(tagged)
+        else:
+            if cur:
+                batches.append(cur)
+                cur = []
+            for off in range(0, len(tagged), max_pieces):
+                chunk = tagged[off : off + max_pieces]
+                if len(chunk) == max_pieces:
+                    batches.append(chunk)
+                else:
+                    cur = list(chunk)
+    if cur:
+        batches.append(cur)
+    return batches
 
 
 async def voice_book_narrator(
@@ -370,9 +503,12 @@ async def voice_book_narrator(
     on_progress: Callable[[int, int], None] | None = None,
     on_failure: Callable[[str], None] | None = None,
     batch_size: int = BATCH_SIZE,
+    remote_batch_size: int = REMOTE_BATCH_SIZE,
 ) -> dict:
     """Pre-voice all missing speakable segments of `book_id` in its MC-matched base narrator voice via remote TTS.
 
+    Uses 64-piece batched synthesis (`omnivoice-batch`) with parallel Opus encoding, automatically falling back
+    to single-item requests if the server rejects list `input` (HTTP 400/422) or returns raw WAV.
     Resumable: skips segments that already have a valid 64k `:base` clip for `(voice, content)` in `book.elvenbook`.
     Commits every `batch_size` clips (and before yielding) so progress is durable and immediately playable.
     """
@@ -383,7 +519,7 @@ async def voice_book_narrator(
 
     cfg = app[CONFIG_KEY]
     url = remote_tts_url(cfg)
-    model = (cfg.tts_remote_model or "omnivoice").strip() or "omnivoice"
+    model = (cfg.tts_remote_model or "omnivoice-batch").strip() or "omnivoice-batch"
     if not url:
         return {"skipped": "no remote TTS URL configured"}
 
@@ -468,6 +604,8 @@ async def voice_book_narrator(
     pending: list[dict] = []
     added = 0
     yielded = False
+    use_batch = True
+    encode_sem = asyncio.Semaphore(ENCODE_CONCURRENCY)
 
     async def _flush() -> None:
         nonlocal pending
@@ -478,41 +616,127 @@ async def voice_book_narrator(
         await asyncio.to_thread(bookfile.store_base_clips, app, book_id, batch, voice, model)
         await _save_state(done >= total)
 
-    for seg, final, content in missing:
-        if should_yield and should_yield():
-            yielded = True
-            break
-        try:
-            rate, duration_s, opus_bytes = await synthesize_remote_opus(
-                session, cfg, url, model, ref_audio_b64, voice.ref_text, final, language,
-                on_failure=on_failure,
+    async def _encode_completed(completed: list[tuple[int, int, bytes]]) -> None:
+        nonlocal done, added
+
+        async def _one(seg_idx: int, rate: int, pcm: bytes) -> dict | None:
+            seg, final, content = missing[seg_idx]
+            if not pcm:
+                return None
+            async with encode_sem:
+                try:
+                    out_rate, duration_s, opus_bytes = await asyncio.to_thread(_finish_and_encode_opus, cfg, rate, pcm)
+                except (RuntimeError, subprocess.SubprocessError) as exc:
+                    logger.warning("%s/%s: failed to encode base narrator clip (%s)", book_id, seg["id"], exc)
+                    return None
+            if not opus_bytes:
+                return None
+            key = cache_key(
+                engine=model, voice=voice.fingerprint, language=language,
+                delivery=None, seed=voice.seed, text=final, trim=cfg.trim_silence, v=3,
             )
-        except (RuntimeError, subprocess.SubprocessError) as exc:
-            logger.warning("%s/%s: skipping base narrator clip (%s)", book_id, seg["id"], exc)
-            continue
-        if not opus_bytes:
+            return {
+                "seg": seg,
+                "rate": out_rate,
+                "duration": duration_s,
+                "data": opus_bytes,
+                "key": key,
+                "content": content,
+            }
+
+        encoded_items = await asyncio.gather(*(_one(si, r, p) for si, r, p in completed))
+        for item in encoded_items:
             done += 1
-            if on_progress:
-                on_progress(done, total)
-            continue
-        key = cache_key(
-            engine=model, voice=voice.fingerprint, language=language,
-            delivery=None, seed=voice.seed, text=final, trim=cfg.trim_silence, v=3,
-        )
-        pending.append({
-            "seg": seg,
-            "rate": rate,
-            "duration": duration_s,
-            "data": opus_bytes,
-            "key": key,
-            "content": content,
-        })
-        done += 1
-        added += 1
+            if item is not None:
+                pending.append(item)
+                added += 1
         if on_progress:
             on_progress(done, total)
         if len(pending) >= batch_size:
             await _flush()
+
+    piece_batches = _pack_piece_batches(missing, max(1, remote_batch_size))
+    accum: dict[int, tuple[int, list[bytes]]] = {}
+    batch_idx = 0
+
+    while batch_idx < len(piece_batches):
+        if should_yield and should_yield():
+            yielded = True
+            break
+        pbatch = piece_batches[batch_idx]
+        if use_batch:
+            texts = [t for _, t, _ in pbatch]
+            try:
+                results = await synthesize_remote_batch(
+                    session, url, model, cfg.llm_remote_owner, texts, ref_audio_b64, voice.ref_text, language,
+                    on_failure=on_failure,
+                )
+            except BatchUnsupportedError as exc:
+                logger.info("%s: remote TTS does not support batch input (%s); falling back to single-item requests",
+                            book_id, exc)
+                use_batch = False
+                continue
+            except RuntimeError as exc:
+                logger.warning("%s: batch request failed (%s); falling back to single-item for this batch", book_id, exc)
+                use_batch = False
+                continue
+
+            completed: list[tuple[int, int, bytes]] = []
+            for (seg_idx, _, is_last), (rate, pcm) in zip(pbatch, results):
+                prev_rate, parts = accum.get(seg_idx, (rate, []))
+                if pcm:
+                    parts.append(pcm)
+                if is_last:
+                    accum.pop(seg_idx, None)
+                    completed.append((seg_idx, rate or prev_rate, b"".join(parts)))
+                else:
+                    accum[seg_idx] = (rate or prev_rate, parts)
+            if completed:
+                await _encode_completed(completed)
+            batch_idx += 1
+            continue
+
+        # Single-item fallback mode: process remaining segments one by one (checking should_yield between each).
+        remaining_seg_idxs: list[int] = []
+        seen_s: set[int] = set()
+        for pb in piece_batches[batch_idx:]:
+            for seg_idx, _, _ in pb:
+                if seg_idx not in seen_s:
+                    seen_s.add(seg_idx)
+                    remaining_seg_idxs.append(seg_idx)
+        for seg_idx in remaining_seg_idxs:
+            if should_yield and should_yield():
+                yielded = True
+                break
+            seg, final, content = missing[seg_idx]
+            try:
+                rate, duration_s, opus_bytes = await synthesize_remote_opus(
+                    session, cfg, url, model, ref_audio_b64, voice.ref_text, final, language,
+                    on_failure=on_failure,
+                )
+            except (RuntimeError, subprocess.SubprocessError) as exc:
+                logger.warning("%s/%s: skipping base narrator clip (%s)", book_id, seg["id"], exc)
+                continue
+            done += 1
+            if opus_bytes:
+                key = cache_key(
+                    engine=model, voice=voice.fingerprint, language=language,
+                    delivery=None, seed=voice.seed, text=final, trim=cfg.trim_silence, v=3,
+                )
+                pending.append({
+                    "seg": seg,
+                    "rate": rate,
+                    "duration": duration_s,
+                    "data": opus_bytes,
+                    "key": key,
+                    "content": content,
+                })
+                added += 1
+            if on_progress:
+                on_progress(done, total)
+            if len(pending) >= batch_size:
+                await _flush()
+        break
 
     await _flush()
     complete = not yielded and done >= total

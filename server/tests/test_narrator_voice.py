@@ -224,10 +224,15 @@ async def test_voice_book_narrator_retries_and_resumes_cleanly(aiohttp_server, t
     monkeypatch.setattr(bookfile, "encode_opus", lambda pcm, rate: b"OggS-64K-" + pcm[:64])
 
     calls: list[dict] = []
+    batch_rejects = 0
     flaky = {"attempts": 0}
 
     async def fake_speech(request: web.Request) -> web.Response:
+        nonlocal batch_rejects
         body = await request.json()
+        if isinstance(body.get("input"), list):
+            batch_rejects += 1
+            return web.Response(status=422, text='{"detail":"input must be a string"}')
         flaky["attempts"] += 1
         if flaky["attempts"] == 1:
             return web.Response(status=429, text="busy")
@@ -280,3 +285,110 @@ async def test_voice_book_narrator_retries_and_resumes_cleanly(aiohttp_server, t
     async with aiohttp.ClientSession() as session:
         res3 = await narrator_voice.voice_book_narrator(app, session, BOOK_ID)
     assert res3["complete"] is True and res3["added"] == 0 and len(calls) == 4
+    assert batch_rejects == 2  # fell back cleanly from HTTP 422 on each run that had missing clips
+
+
+async def test_voice_book_narrator_batched_reassembly_retry_and_yield(aiohttp_server, tmp_path, monkeypatch):
+    import base64
+
+    add_narrator_voices(tmp_path)
+    monkeypatch.setattr(narrator_voice, "REMOTE_RETRY_FIRST_S", 0.01)
+    monkeypatch.setattr(narrator_voice, "REMOTE_RETRY_MAX_S", 0.05)
+    # Preserve the full PCM inside fake opus so we can assert exact multi-piece concatenation & ordering.
+    monkeypatch.setattr(bookfile, "encode_opus", lambda pcm, rate: b"OggS-B-" + pcm)
+
+    long_para = " ".join(f"Sentence number {i} is long enough to force splitting." for i in range(12))
+    assert len(long_para) > 350  # forces split_for_synthesis into >=2 pieces
+    batch_book = {
+        "title": "Batched Tale, Vol. 1",
+        "author": "Author",
+        "language": "en",
+        "chapters": [{"title": "Ch 1", "paragraphs": [
+            "First short paragraph.",
+            long_para,
+            "Third short paragraph.",
+            "Fourth short paragraph.",
+        ], "quotes": []}],
+    }
+
+    batch_calls: list[list[str]] = []
+    attempts = {"n": 0}
+    failures: list[str] = []
+
+    async def fake_batch_speech(request: web.Request) -> web.Response:
+        body = await request.json()
+        assert body["model"] == "omnivoice-batch"
+        assert request.headers.get("X-Queue-Owner") == "batchowner"
+        assert isinstance(body["input"], list) and body.get("ref_audio")
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            return web.Response(status=429, text="queue full")
+        if attempts["n"] == 2:
+            return web.Response(status=503, text="starting")
+        texts = body["input"]
+        batch_calls.append(texts)
+        audio_b64 = []
+        for idx, t in enumerate(texts):
+            # Tag each piece's PCM deterministically by its first 8 chars so reassembly order is verifiable.
+            tag = t.encode("utf-8")[:8].ljust(8, b"_")
+            audio_b64.append(base64.b64encode(wav_bytes(tag * 4, 24000)).decode("ascii"))
+        return web.json_response({"audio": audio_b64, "sample_rate": 24000})
+
+    remote_app = web.Application()
+    remote_app.router.add_post("/v1/audio/speech", fake_batch_speech)
+    remote = await aiohttp_server(remote_app)
+
+    cfg = make_cfg(
+        tmp_path,
+        default_voice="story",
+        tts_remote_url=f"http://127.0.0.1:{remote.port}/v1",
+        tts_remote_model="omnivoice-batch",
+        llm_remote_owner="batchowner",
+    )
+    app = make_app(cfg, specs={"fake": FAKE_ENGINE})
+    store = app[DRAMA_STORE_KEY]
+    store.save_book(BOOK_ID, batch_book)
+    store.save_script(BOOK_ID, {
+        "status": "done", "progress": 1.0, "detail": "", "model": "",
+        "characters": {"hero": {"name": "Hero", "gender": "male", "role": "main"}},
+        "lines": {}, "corrections": {}, "chunks_done": [], "narration": [],
+    })
+
+    # First run with remote_batch_size=3: batch 1 holds seg 0 (1 piece) + seg 1 (2+ pieces), then yields before batch 2!
+    async with aiohttp.ClientSession() as session:
+        res1 = await narrator_voice.voice_book_narrator(
+            app, session, BOOK_ID,
+            should_yield=lambda: len(batch_calls) >= 1,
+            on_failure=failures.append,
+            batch_size=1,
+            remote_batch_size=3,
+        )
+    assert res1["yielded"] is True and not res1["complete"] and res1["voiced"] >= 1
+    assert len(failures) == 2  # saw both 429 and 503 retries
+    batches_after_run1 = len(batch_calls)
+    assert batches_after_run1 == 1
+
+    # Second run finishes remaining segments without re-requesting already-committed segments.
+    async with aiohttp.ClientSession() as session:
+        res2 = await narrator_voice.voice_book_narrator(
+            app, session, BOOK_ID,
+            batch_size=2,
+            remote_batch_size=3,
+        )
+    assert res2["complete"] is True and res2["voiced"] == 4
+    assert len(batch_calls) > batches_after_run1
+
+    # Verify all 4 segments stored in .elvenbook, including multi-piece reassembled segment c0p1n0!
+    eb_path = tmp_path / "books" / BOOK_ID / "book.elvenbook"
+    with zipfile.ZipFile(eb_path) as z:
+        index = json.loads(z.read("audio/index.json"))
+        assert set(index) == {"c0p0n0:base", "c0p1n0:base", "c0p2n0:base", "c0p3n0:base"}
+        for k, entry in index.items():
+            assert entry["engine"] == "omnivoice-batch" and entry["bitrate"] == "64k" and entry["voice"] == "story"
+        # Multi-piece long_para was reassembled in exact piece order:
+        from elvenreader_server.text import MAX_CHUNK_CHARS, split_for_synthesis
+
+        expected_pieces = split_for_synthesis(long_para, MAX_CHUNK_CHARS)
+        assert len(expected_pieces) >= 2
+        expected_pcm = b"".join(p.encode("utf-8")[:8].ljust(8, b"_") * 4 for p in expected_pieces)
+        assert z.read(index["c0p1n0:base"]["entry"]) == b"OggS-B-" + expected_pcm

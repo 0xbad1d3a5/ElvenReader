@@ -355,7 +355,7 @@ in `server\data\config.json` (git-ignored, contains the token):
 | `models_dir` | `models` (repo root) | Engine venvs, model weights, compile caches, LLM files. |
 | `default_engine` / `default_voice` | `voxcpm` / first voice | The site's speech model (Settings page) / the default narrator voice (follows what the admin picks with the reader's person button). |
 | `narrator_voice_male` / `narrator_voice_female` | `""` | Optional narrator voice IDs used for automatic narrator-only pre-voicing by protagonist gender (when empty, auto-matches narrator voices named *The Storyteller* / *Narrator Myne*). |
-| `tts_remote_url` / `tts_remote_model` | `""` / `omnivoice` | OpenAI-compatible `/v1/audio/speech` endpoint used to pre-voice narrator-only reads (`.base.opus`) after book analysis; when empty, reuses `llm_remote_url`. |
+| `tts_remote_url` / `tts_remote_model` | `""` / `omnivoice-batch` | OpenAI-compatible `/v1/audio/speech` endpoint used to pre-voice narrator-only reads (`.base.opus`, 64-piece batches with automatic single-item fallback) after book analysis; when empty, reuses `llm_remote_url`. |
 | `extra_urls` | `[]` | More addresses for the links and QR codes on the Users page, e.g. `["http://10.8.0.2:3950"]` for the PC on your VPN. |
 | `local_admin` | `true` | A browser on this PC itself (loopback, no reverse-proxy headers) opens as the admin without a token, gets the links page (`/`) and may add books by path. Turn it off when a tunnel or reverse proxy on the same machine forwards visitors on loopback. |
 | `preload` | `true` | Load the default engine at start-up. |

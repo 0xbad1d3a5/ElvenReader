@@ -139,7 +139,7 @@ class ServerConfig:
     # Remote OpenAI-compatible TTS endpoint (/v1/audio/speech) used to pre-voice narrator-only reads during
     # analysis backfill. When empty, reuses llm_remote_url if set.
     tts_remote_url: str = ""
-    tts_remote_model: str = "omnivoice"
+    tts_remote_model: str = "omnivoice-batch"
     # Engine used to create character voices from a description. When it isn't the speech model it runs
     # as a voice designer next to it, loaded while voices are designed and unloaded after designer_idle_s.
     voice_design_engine: str = "qwen3tts"
