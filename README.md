@@ -689,7 +689,9 @@ with `scripts\add_scene_breaks.py --narration`.
   highlights, speaker chips and cast colours turn grey and the whole book is read in the selected
   narrator voice only, kept per browser). Analysed books automatically select a narrator voice matching
   the protagonist's gender and pre-voice a complete narrator-only read (`.base.opus`) in the background
-  after analysis; if generating a characterized passage takes over 30 seconds, the reader automatically
+  after analysis; even with Characterization enabled, plain narration in the matching base narrator
+  voice reuses those pre-voiced `.base.opus` clips directly without re-synthesizing them on the live
+  speech model, and if generating a characterized passage takes over 30 seconds, the reader automatically
   disables Characterization, shows a dismissible notice, and falls back immediately to the stored
   narrator-only audio. **⛶ Reading mode** (or the F key) goes full screen
   with just the text and these buttons, which then fade when you don't move; there its corners turn

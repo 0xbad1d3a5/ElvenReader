@@ -3719,11 +3719,17 @@ async function bookView(id) {
     if (st.language) req.language = st.language;
     if (TTS_FORMAT) req.format = TTS_FORMAT;
     if (st.characterization) {
-      const voice = u.voice || activeNarrator();
+      const narrator = activeNarrator();
+      const voice = u.voice || narrator;
       if (voice) req.voice = voice;
       if (u.delivery) req.delivery = u.delivery;
       if (u.guidance != null) req.guidance = u.guidance;
       if (u.temperature != null) req.temperature = u.temperature;
+      if (!u.voice && !u.delivery && u.guidance == null && u.temperature == null
+          && st.bookNarrator && narrator === st.bookNarrator) {
+        req.variant = "base";
+        if (u.segId) req.segment = u.segId;
+      }
     } else {
       req.variant = "base";
       if (u.segId) req.segment = u.segId;
