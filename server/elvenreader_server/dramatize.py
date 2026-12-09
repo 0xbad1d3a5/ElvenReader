@@ -3583,12 +3583,9 @@ def character_description(c: dict) -> str:
         return render_prompt(c["voice_spec"])
     if c.get("description"):
         return c["description"]
-    from .profile import effective as profile_of, voice_description
+    from .voice_spec import render_prompt, spec_from_profile
 
-    if profile_of(c):
-        return voice_description(c)
-    parts = [c.get("gender"), c.get("age"), c.get("accent") and f"{c['accent']} accent", c.get("temperament")]
-    return ", ".join(p for p in parts if p and p != "unknown") or "an adult speaker with a natural voice"
+    return render_prompt(spec_from_profile(c))
 
 
 def own_voice_plan(s: dict, supporting_budget: int, main_lines: int = 5) -> set[str]:

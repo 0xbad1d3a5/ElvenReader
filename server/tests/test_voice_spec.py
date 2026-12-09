@@ -239,3 +239,26 @@ async def test_describe_cast_and_voice_from_dossier_use_structured_voice_spec(ai
     assert c_pub["description"] == voice_spec.render_prompt(c_pub["voice_spec"])
     v = app[VOICES_KEY].get(c_pub["voice"])
     assert v is not None and v.voice_spec == c_pub["voice_spec"]
+
+
+def test_character_description_profile_fallback_never_leaks_appearance():
+    from elvenreader_server.dramatize import character_description
+
+    c = {
+        "name": "Albedo",
+        "gender": "female",
+        "age": "young adult",
+        "profile": {
+            "gender": "female",
+            "apparent_age": "young adult",
+            "appearance": "Tall raven-haired woman with golden eyes, jet-black wings, and a white silk gown.",
+            "speech_style": "refined, warm, aristocratic",
+            "notes": "British accent; calm and gentle with allies",
+        },
+    }
+    desc = character_description(c)
+    assert desc == voice_spec.render_prompt(voice_spec.spec_from_profile(c))
+    for visual in ("raven-haired", "golden eyes", "wings", "white silk gown", "tall"):
+        assert visual not in desc.lower()
+    assert "young woman" in desc.lower() and "british" in desc.lower()
+
