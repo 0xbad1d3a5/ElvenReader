@@ -178,7 +178,7 @@ async def test_omnivoice_base_clips_survive_sync_and_serve_without_live_engine(a
 
     resp_n = await client.post("/api/tts", json={
         "text": segs[0]["text"], "book": BOOK_ID, "language": "English",
-        "voice": "story", "format": "opus", "sentence_pause_ms": 0,
+        "voice": "myne", "format": "opus", "sentence_pause_ms": 0,
     }, headers=AUTH)
     assert resp_n.status == 200
 
@@ -392,3 +392,179 @@ async def test_voice_book_narrator_batched_reassembly_retry_and_yield(aiohttp_se
         assert len(expected_pieces) >= 2
         expected_pcm = b"".join(p.encode("utf-8")[:8].ljust(8, b"_") * 4 for p in expected_pieces)
         assert z.read(index["c0p1n0:base"]["entry"]) == b"OggS-B-" + expected_pcm
+
+
+async def test_per_book_narrator_voice_persists_and_preserves_prevoiced_base_clips(aiohttp_client, tmp_path, monkeypatch):
+    from elvenreader_server import app as app_module
+
+    add_narrator_voices(tmp_path)
+
+    async def fake_encode_audio(pcm: bytes, rate: int, fmt: str) -> tuple[bytes, str]:
+        return b"OggS-VX-" + pcm, OPUS_CONTENT_TYPE
+
+    monkeypatch.setattr(app_module, "encode_audio", fake_encode_audio)
+    monkeypatch.setattr(bookfile, "encode_opus", lambda pcm, rate: b"OggS-VX-" + pcm)
+
+    app = make_app(make_cfg(tmp_path, default_voice="fallback"), specs={"fake": FAKE_ENGINE})
+    store = app[DRAMA_STORE_KEY]
+    store.save_book(BOOK_ID, BOOK)
+    script = {
+        "status": "done", "progress": 1.0, "detail": "", "model": "",
+        "characters": {"anna": {"name": "Anna", "gender": "female", "role": "main", "voice": "ch-anna"}},
+        "lines": {"c0p1q0": {"speaker": "anna", "delivery": "warm"}},
+        "corrections": {}, "chunks_done": [], "narration": [],
+        "base_narrator": {"voice": "myne", "gender": "female", "mc": "anna"},
+    }
+    store.save_script(BOOK_ID, script)
+    client = await aiohttp_client(app)
+
+    # Pre-store omnivoice-batch .base.opus clips in "myne" voice for every speakable segment.
+    segs = bookfile.segments(BOOK, ScriptStore.public(script))
+    myne_voice = app[app_module.VOICES_KEY].get("myne")
+    entries = app_module.pronunciations_for(app, BOOK_ID)
+    prevoiced = []
+    for idx, seg in enumerate(segs):
+        content = narrator_voice.base_content_hash(seg["text"], entries, myne_voice.fingerprint, "English")
+        prevoiced.append({
+            "seg": seg, "rate": 24000, "duration": 1.2,
+            "data": b"OggS-PREVOICED-" + bytes([idx + 1]) * 128,
+            "key": f"pre-key-{idx}", "content": content,
+        })
+    bookfile.store_base_clips(app, BOOK_ID, prevoiced, myne_voice, "omnivoice-batch")
+
+    # Read-only user cannot PATCH /api/books/{id}/narrator-voice (403).
+    reader = await (await client.post("/api/users", json={"name": "Reader"}, headers=AUTH)).json()
+    reader_auth = {"Authorization": f"Bearer {reader['token']}"}
+    assert (await client.patch(f"/api/books/{BOOK_ID}/narrator-voice", json={"voice": "story"}, headers=reader_auth)).status == 403
+
+    # Validation: character voice and unknown voice rejected (400).
+    assert (await client.patch(f"/api/books/{BOOK_ID}/narrator-voice", json={"voice": "ch-anna"}, headers=AUTH)).status == 400
+    assert (await client.patch(f"/api/books/{BOOK_ID}/narrator-voice", json={"voice": "ghost"}, headers=AUTH)).status == 400
+
+    # Owner sets per-book narrator_voice to "story": persists on script, leaves base_narrator & global default_voice intact!
+    r = await client.patch(f"/api/books/{BOOK_ID}/narrator-voice", json={"voice": "story"}, headers=AUTH)
+    assert r.status == 200
+    pub = await r.json()
+    assert pub["narrator_voice"] == "story" and pub["base_narrator_voice"] == "myne"
+    reloaded = await (await client.get(f"/api/books/{BOOK_ID}/script", headers=AUTH)).json()
+    assert reloaded["narrator_voice"] == "story" and reloaded["base_narrator_voice"] == "myne"
+    assert app[CONFIG_KEY].default_voice == "fallback"  # global default untouched
+
+    # Synthesize speech in the new narrator voice ("story") and run bookfile.sync():
+    # pre-voiced .base.opus clips in "myne" must NOT be overwritten or dropped!
+    resp_new = await client.post("/api/tts", json={
+        "text": segs[0]["text"], "book": BOOK_ID, "language": "English",
+        "voice": "story", "format": "opus", "sentence_pause_ms": 0,
+        "variant": "base", "segment": segs[0]["id"],
+    }, headers=AUTH)
+    story_bytes = await resp_new.read()
+    assert resp_new.status == 200 and resp_new.headers["X-Cache"] == "miss" and story_bytes != prevoiced[0]["data"]
+
+    bookfile.sync(app, BOOK_ID)
+    path = tmp_path / "books" / BOOK_ID / "book.elvenbook"
+    with zipfile.ZipFile(path) as z:
+        index = json.loads(z.read("audio/index.json"))
+        for idx, seg in enumerate(segs):
+            slot = index[f"{seg['id']}:base"]
+            assert slot["engine"] == "omnivoice-batch" and slot["voice"] == "myne"
+            assert z.read(slot["entry"]) == prevoiced[idx]["data"]
+        assert {"voices/myne.json", "voices/myne.wav", "voices/story.json", "voices/story.wav"} <= set(z.namelist())
+
+    # Stored pre-voiced "myne" clip still serves byte-exact via variant="base" (e.g. 30s fallback).
+    resp_pre = await client.post("/api/tts", json={
+        "text": segs[0]["text"], "book": BOOK_ID, "language": "English",
+        "voice": "myne", "format": "opus", "sentence_pause_ms": 0,
+        "variant": "base", "segment": segs[0]["id"],
+    }, headers=AUTH)
+    assert resp_pre.status == 200 and resp_pre.headers["X-Cache"] == "file"
+    assert await resp_pre.read() == prevoiced[0]["data"]
+
+    # Clearing narrator_voice with null resets cleanly to "".
+    r_clr = await client.patch(f"/api/books/{BOOK_ID}/narrator-voice", json={"voice": None}, headers=AUTH)
+    assert r_clr.status == 200 and (await r_clr.json())["narrator_voice"] == ""
+
+
+async def test_patch_base_narrator_sets_user_flag_queues_and_replaces_base_clips(aiohttp_client, aiohttp_server, tmp_path, monkeypatch):
+    import base64
+
+    add_narrator_voices(tmp_path)
+    monkeypatch.setattr(bookfile, "encode_opus", lambda pcm, rate: b"OggS-NEW-" + pcm[:32])
+
+    async def fake_batch_speech(request: web.Request) -> web.Response:
+        body = await request.json()
+        texts = body["input"]
+        audio_b64 = [base64.b64encode(wav_bytes(b"\x33\x00" * 600, 24000)).decode("ascii") for _ in texts]
+        return web.json_response({"audio": audio_b64, "sample_rate": 24000})
+
+    remote_app = web.Application()
+    remote_app.router.add_post("/v1/audio/speech", fake_batch_speech)
+    remote = await aiohttp_server(remote_app)
+
+    cfg = make_cfg(
+        tmp_path, default_voice="fallback",
+        tts_remote_url=f"http://127.0.0.1:{remote.port}/v1",
+        tts_remote_model="omnivoice-batch",
+    )
+    app = make_app(cfg, specs={"fake": FAKE_ENGINE})
+    store = app[DRAMA_STORE_KEY]
+    store.save_book(BOOK_ID, BOOK)
+    script = {
+        "status": "done", "progress": 1.0, "detail": "", "model": "",
+        "characters": {"anna": {"name": "Anna", "gender": "female", "role": "main", "voice": "ch-anna"}},
+        "lines": {"c0p1q0": {"speaker": "anna", "delivery": "warm"}},
+        "corrections": {}, "chunks_done": [], "narration": [],
+        "base_narrator": {"voice": "myne", "gender": "female", "mc": "anna"},
+        "narrator_voiced": {"voice": "myne", "engine": "omnivoice-batch", "segments": 4, "voiced": 4, "complete": True},
+    }
+    store.save_script(BOOK_ID, script)
+
+    # Pre-store old "myne" .base.opus clips so we can verify replacement.
+    from elvenreader_server import app as app_module
+
+    segs = bookfile.segments(BOOK, ScriptStore.public(script))
+    myne_voice = app[app_module.VOICES_KEY].get("myne")
+    entries = app_module.pronunciations_for(app, BOOK_ID)
+    old_batch = [{
+        "seg": seg, "rate": 24000, "duration": 1.0,
+        "data": b"OggS-OLD-" + bytes([i + 1]) * 32,
+        "key": f"old-key-{i}",
+        "content": narrator_voice.base_content_hash(seg["text"], entries, myne_voice.fingerprint, "English"),
+    } for i, seg in enumerate(segs)]
+    bookfile.store_base_clips(app, BOOK_ID, old_batch, myne_voice, "omnivoice-batch")
+
+    client = await aiohttp_client(app)
+
+    # Read-only user gets 403.
+    reader = await (await client.post("/api/users", json={"name": "Reader"}, headers=AUTH)).json()
+    reader_auth = {"Authorization": f"Bearer {reader['token']}"}
+    assert (await client.patch(f"/api/books/{BOOK_ID}/base-narrator", json={"voice": "story"}, headers=reader_auth)).status == 403
+
+    # Owner changes base narrator to "story" in Book Settings:
+    r = await client.patch(f"/api/books/{BOOK_ID}/base-narrator", json={"voice": "story"}, headers=AUTH)
+    assert r.status == 200
+    pub = await r.json()
+    assert pub["base_narrator_voice"] == "story" and pub["base_narrator_user"] is True
+    assert pub["narrator_voiced"] is False  # marked incomplete for re-voicing
+
+    # ensure_base_narrator() preserves the user's explicit choice (does not revert to female MC "myne").
+    kept_choice = narrator_voice.ensure_base_narrator(app, BOOK_ID, save=True)
+    assert kept_choice["voice"] == "story" and kept_choice["user"] is True
+
+    # Verify the book is queued in /api/queue for narrator re-voicing (or already actively being voiced!).
+    q = await (await client.get("/api/queue", headers=AUTH)).json()
+    queued_ids = [b["id"] for b in q.get("narrator_queued") or []]
+    cur_id = (q.get("narrator_voicing") or {}).get("id")
+    assert BOOK_ID in queued_ids or cur_id == BOOK_ID or store.script(BOOK_ID)["narrator_voiced"].get("complete")
+
+    # Run voice_book_narrator() to replace old "myne" .base.opus clips with "story".
+    async with aiohttp.ClientSession() as session:
+        res = await narrator_voice.voice_book_narrator(app, session, BOOK_ID)
+    assert res["complete"] is True and res["voiced"] == len(segs)
+
+    eb_path = tmp_path / "books" / BOOK_ID / "book.elvenbook"
+    with zipfile.ZipFile(eb_path) as z:
+        index = json.loads(z.read("audio/index.json"))
+        for seg in segs:
+            slot = index[f"{seg['id']}:base"]
+            assert slot["voice"] == "story" and slot["engine"] == "omnivoice-batch"
+            assert z.read(slot["entry"]).startswith(b"OggS-NEW-")

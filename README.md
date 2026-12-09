@@ -353,7 +353,7 @@ in `server\data\config.json` (git-ignored, contains the token):
 | Key | Default | Meaning |
 |---|---|---|
 | `models_dir` | `models` (repo root) | Engine venvs, model weights, compile caches, LLM files. |
-| `default_engine` / `default_voice` | `voxcpm` / first voice | The site's speech model (Settings page) / the default narrator voice (follows what the admin picks with the reader's person button). |
+| `default_engine` / `default_voice` | `voxcpm` / first voice | The site's speech model (Settings page) / internal fallback voice for unanalysed books and previews. |
 | `narrator_voice_male` / `narrator_voice_female` | `""` | Optional narrator voice IDs used for automatic narrator-only pre-voicing by protagonist gender (when empty, auto-matches narrator voices named *The Storyteller* / *Narrator Myne*). |
 | `tts_remote_url` / `tts_remote_model` | `""` / `omnivoice-batch` | OpenAI-compatible `/v1/audio/speech` endpoint used to pre-voice narrator-only reads (`.base.opus`, 64-piece batches with automatic single-item fallback) after book analysis; when empty, reuses `llm_remote_url`. |
 | `extra_urls` | `[]` | More addresses for the links and QR codes on the Users page, e.g. `["http://10.8.0.2:3950"]` for the PC on your VPN. |
@@ -600,8 +600,11 @@ with `scripts\add_scene_breaks.py --narration`.
   how far in you are (🔖 42% · *chapter*). A place is a chapter, paragraph and character offset,
   which survives the book being analysed again. Kept in `data\books\<id>\bookmarks.json` (and the
   book file, so an import keeps each user's newer place). Deleting a user forgets their places.
-  Picking a narrator voice with the reader's person button updates the site's default narrator across
-  all books and devices for the admin (and is kept per browser across books for other users).
+  Picking a narrator voice with the reader's person button persists per book (`PATCH /api/books/{id}/narrator-voice`
+  for editors, or per-book `localStorage` for read-only readers) without overwriting the book's pre-voiced
+  `.base.opus` narrator lines. To change a book's pre-voiced base narrator and queue a replacement run on the
+  remote TTS server, use **Base narrator (pre-voiced read)** on the book's **Book settings** page
+  (`PATCH /api/books/{id}/base-narrator`).
 * **Library:** every book with its cover, word count, analysis progress and cast status; **+ Add
   book**, and *Analyse* / *Continue analysis* for a book not analysed yet (re-analysing is on the
   book's settings page, section 3).
@@ -681,9 +684,8 @@ with `scripts\add_scene_breaks.py --narration`.
   the whole width (remembered in this browser); on a narrow screen (phone) they slide over the text,
   wherever you are in the book; picking a chapter, tapping outside, ✕ or Esc closes it.
 * **Reading controls:** three square buttons float at the bottom middle of the text: **▶/■** plays
-  from where you are or stops, the **person** button picks the narrator voice (updates the site default
-  across books and devices for the admin, or per browser across books for other users; ✓ marks the
-  current one) and toggles **Characterization** (*Enabled* / *Disabled*: when disabled, character
+  from where you are or stops, the **person** button picks this book's narrator voice (saved per book
+  without overwriting pre-voiced `.base.opus` lines; ✓ marks the current one) and toggles **Characterization** (*Enabled* / *Disabled*: when disabled, character
   highlights, speaker chips and cast colours turn grey and the whole book is read in the selected
   narrator voice only, kept per browser). Analysed books automatically select a narrator voice matching
   the protagonist's gender and pre-voice a complete narrator-only read (`.base.opus`) in the background
@@ -1224,8 +1226,8 @@ Compacting a book's profiles at the end takes one call of about 15 seconds.
 ## 6. Voice editor
 
 Edit any voice by hand in the viewer: *Edit voice…* in a character's panel, or **Voices**
-(http://127.0.0.1:3950/books/voices, linked from the library for the admin). The Voices page lists every
-voice, including imported VoiceStudio voices, pool voices and character voices, with who uses it.
+(http://127.0.0.1:3950/books/voices, linked from the library for the admin). The Voices page separates
+**Narrator voices** from **Character voices** (including pool voices), with live search filtering and who uses each voice.
 At startup, voices made for characters that nothing reaches any more are deleted with their earlier
 versions: left behind when a new analysis renamed, merged or dropped a character, or replaced
 without a trace. Kept are voices a book's character uses, the series' memories, the default reader

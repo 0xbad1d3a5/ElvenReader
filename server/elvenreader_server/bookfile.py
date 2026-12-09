@@ -199,8 +199,10 @@ class Renderer:
         if script is None and DRAMA_STORE_KEY in app:
             script = app[DRAMA_STORE_KEY].script(book_id)
         base_meta = (script or {}).get("base_narrator") or {}
-        base_vid = base_meta.get("voice") if base_meta.get("gender") in ("male", "female") else None
+        base_vid = base_meta.get("voice") if (base_meta.get("user") or base_meta.get("gender") in ("male", "female")) else None
         self.base_voice = (self.get(base_vid) if base_vid else None) or self.default
+        narr_vid = (script or {}).get("narrator_voice") or ""
+        self.narrator_voice = (self.get(narr_vid) if narr_vid else None) or self.base_voice
         self.entries = pronunciations_for(app, book_id)
         self.formats = PHONEME_FORMATS
         self.language = LANGS.get((book.get("language") or "en")[:2].lower())
@@ -211,7 +213,7 @@ class Renderer:
         return self._voices[voice_id]
 
     def voice(self, voice_id: str | None):
-        return self.get(voice_id) or self.default
+        return self.get(voice_id) or self.narrator_voice
 
     def _render(self, seg: dict, *, base: bool) -> Render | None:
         from .app import line_tuning, synthesis_key
@@ -551,18 +553,19 @@ def sync(app: web.Application, book_id: str, max_clips: int = CLIPS_PER_COMMIT, 
             sync_slot(seg["id"], seg, r, base=False)
             base_slot_key = f"{seg['id']}{BASE_SUFFIX}"
             existing_base = index.get(base_slot_key)
-            # Preserve pre-voiced base clips from another engine (e.g. remote OmniVoice) even when
-            # VoxCPM2 also has a same-key characterized clip in cache for third-person narration.
+            # Pre-voiced .base.opus clips are never overwritten or dropped by normal syncs when the
+            # user changes narrator_voice or default_voice, or when VoxCPM2 clips exist in cache.
             if (
                 existing_base is not None
                 and existing_base.get("entry") in z
-                and existing_base.get("engine") != renderer.engine_id
-                and r_base is not None
-                and existing_base.get("voice") == r_base.voice.id
-                and existing_base.get("content") == r_base.content
+                and (
+                    existing_base.get("engine") != renderer.engine_id
+                    or r is None
+                    or existing_base.get("key") != r.key
+                )
             ):
                 new_index[base_slot_key] = existing_base
-            elif r_base is not None or base_slot_key in index:
+            elif r_base is not None:
                 sync_slot(base_slot_key, seg, r_base, base=True)
         live = {v["entry"] for v in new_index.values()}
         if keep_audio:  # clips of segments the new analysis has (for now) merged or split stay too
@@ -574,6 +577,8 @@ def sync(app: web.Application, book_id: str, max_clips: int = CLIPS_PER_COMMIT, 
             {s["voice"] for s in segs if s.get("voice")}
             | {c["voice"] for c in public["characters"] if c.get("voice")}
             | {v["voice"] for v in new_index.values() if v.get("voice")}
+            | ({script["narrator_voice"]} if script.get("narrator_voice") else set())
+            | ({script["base_narrator"]["voice"]} if (script.get("base_narrator") or {}).get("voice") else set())
         )
         voice_entries, voice_files = set(), []
         for vid in sorted(used):
@@ -814,6 +819,7 @@ def _script_from_public(public: dict) -> dict:
     return {"status": public.get("status", "none"), "progress": public.get("progress", 0.0),
             "detail": public.get("detail", ""), "model": public.get("model", ""), "characters": characters,
             "lines": lines, "corrections": corrections, "chunks_done": [], "narration": public.get("narration") or [],
+            **({"narrator_voice": public["narrator_voice"]} if public.get("narrator_voice") else {}),
             **{name: v for name, v in tuned.items() if v}}
 
 

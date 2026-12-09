@@ -634,9 +634,12 @@ class ScriptStore:
             "narration_fixed": script.get("narration_fixed") or {},
             # Sorting the cast into tiers: {"running": true} / {"done": true, ...} / {"error": "..."}.
             "roles_state": script.get("roles_state"),
+            # Per-book reading narrator voice (user choice; never alters base_narrator or pre-voiced .base.opus).
+            "narrator_voice": script.get("narrator_voice") or "",
             # MC-gender-matched narrator voice and pre-voicing state (narrator_voice.py).
             "base_narrator_voice": (script.get("base_narrator") or {}).get("voice") or None,
             "base_narrator_gender": (script.get("base_narrator") or {}).get("gender") or None,
+            "base_narrator_user": bool((script.get("base_narrator") or {}).get("user")),
             "narrator_voiced": bool((script.get("narrator_voiced") or {}).get("complete")),
             "narrator_voiced_progress": script.get("narrator_voiced") or None,
         }
@@ -2384,6 +2387,12 @@ class Analyzer:
         self.background = asyncio.Lock()
         # Current narrator-only pre-voicing job (narrator_voice.py), for /api/queue.
         self.narrator_current: dict | None = None
+        self._narrator_wake = asyncio.Event()
+
+    def wake_narrator(self) -> None:
+        """Wake the idle analyzer loop so newly requested narrator re-voicing starts right away
+        (once the text-analysis queue is empty)."""
+        self._narrator_wake.set()
 
     def start(self) -> None:
         from .app import ENGINES_KEY
@@ -2490,11 +2499,30 @@ class Analyzer:
             # Characters still on the old voice pool move to the new one first (minutes), before a resumed analysis.
             await self._backfill_pool(session, finish=True)
             while True:
-                if self.queue.empty():
+                while self.queue.empty():
+                    self._narrator_wake.clear()
                     await self._backfill_pool(session)
                     await self._backfill_spoken_forms(session)
                     await self._backfill_deliveries(session)
                     await self._backfill_narrator_audio(session)
+                    if not self.queue.empty() or self._narrator_wake.is_set():
+                        continue
+                    await self.llm.stop()  # free RAM/VRAM when idle
+                    self.queue._changed.clear()
+                    if not self.queue.empty() or self._narrator_wake.is_set():
+                        continue
+                    q_wait = asyncio.ensure_future(self.queue._changed.wait())
+                    n_wait = asyncio.ensure_future(self._narrator_wake.wait())
+                    try:
+                        _, pending_waits = await asyncio.wait(
+                            [q_wait, n_wait], return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        for pw in pending_waits:
+                            pw.cancel()
+                    finally:
+                        for t in (q_wait, n_wait):
+                            if not t.done():
+                                t.cancel()
                 book_id = await self.queue.get()
                 first = self._first_volume_waiting(book_id)
                 if first != book_id:  # an earlier volume of its series is waiting: that one first
@@ -2601,7 +2629,8 @@ class Analyzer:
                 eb_mtime = (self.store.dir(book_id) / "book.elvenbook").stat().st_mtime
             except (OSError, ValueError):
                 pass
-            return max(eb_mtime, float(s.get("updated") or 0.0))
+            nv_upd = float((s.get("narrator_voiced") or {}).get("updated") or 0.0)
+            return max(eb_mtime, float(s.get("updated") or 0.0), nv_upd)
 
         pending = []
         for book_id in sorted(self.store.ids(), key=last_heard, reverse=True):
@@ -3215,7 +3244,7 @@ class Analyzer:
             from .app import VOICES_KEY
             from .narrator_voice import choose_base_narrator
 
-            if VOICES_KEY in self.app:
+            if VOICES_KEY in self.app and not (isinstance(fresh.get("base_narrator"), dict) and fresh["base_narrator"].get("user")):
                 fresh["base_narrator"] = choose_base_narrator(fresh, self.app[VOICES_KEY], self.llm.cfg, book)
             self.store.save_script(book_id, fresh)
         logger.info("analysed %s: %d lines", book_id, len(fresh["lines"]))
@@ -4323,6 +4352,99 @@ async def patch_narration(request: web.Request) -> web.Response:
     return web.json_response(ScriptStore.public(s))
 
 
+async def patch_narrator_voice(request: web.Request) -> web.Response:
+    """PATCH /api/books/{book}/narrator-voice {"voice": "<id>" | null}: set or clear this book's reading
+    narrator voice in script.json without altering base_narrator, global default_voice, or pre-voiced clips."""
+    from .app import VOICES_KEY
+    from .bookfile import mark_dirty
+
+    store = request.app[DRAMA_STORE_KEY]
+    book_id = request.match_info["book"]
+    try:
+        if store.book(book_id) is None:
+            return web.json_response({"error": "no such book"}, status=404)
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    try:
+        body = await request.json()
+    except ValueError:
+        return web.json_response({"error": "JSON body required"}, status=400)
+    if not isinstance(body, dict) or "voice" not in body:
+        return web.json_response({"error": "voice is required (voice id or null)"}, status=400)
+    raw = body.get("voice")
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        vid = ""
+    elif isinstance(raw, str):
+        v = request.app[VOICES_KEY].get(raw.strip())
+        if v is None:
+            return web.json_response({"error": "No such voice"}, status=400)
+        if v.source == "character":
+            return web.json_response({"error": "Choose one of the narrator voices"}, status=400)
+        vid = v.id
+    else:
+        return web.json_response({"error": "voice must be a voice id or null"}, status=400)
+    async with store.lock(book_id):
+        s = store.script(book_id)
+        if vid:
+            s["narrator_voice"] = vid
+        else:
+            s.pop("narrator_voice", None)
+        store.save_script(book_id, s)
+    mark_dirty(request.app, book_id)
+    return web.json_response(ScriptStore.public(s))
+
+
+async def patch_base_narrator(request: web.Request) -> web.Response:
+    """PATCH /api/books/{book}/base-narrator {"voice": "<id>"}: explicitly set this book's pre-voiced
+    base narrator voice (`base_narrator.user = True`), mark `narrator_voiced` incomplete, and wake the
+    Analyzer to queue a 170HX replacement run (after any queued text analysis completes)."""
+    from .app import VOICES_KEY
+    from .bookfile import mark_dirty
+    from .narrator_voice import choose_base_narrator
+
+    store = request.app[DRAMA_STORE_KEY]
+    book_id = request.match_info["book"]
+    try:
+        book = store.book(book_id)
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    if book is None:
+        return web.json_response({"error": "no such book"}, status=404)
+    try:
+        body = await request.json()
+    except ValueError:
+        return web.json_response({"error": "JSON body required"}, status=400)
+    raw = body.get("voice") if isinstance(body, dict) else None
+    if not isinstance(raw, str) or not raw.strip():
+        return web.json_response({"error": "voice id is required"}, status=400)
+    v = request.app[VOICES_KEY].get(raw.strip())
+    if v is None:
+        return web.json_response({"error": "No such voice"}, status=400)
+    if v.source == "character":
+        return web.json_response({"error": "Choose one of the narrator voices"}, status=400)
+    async with store.lock(book_id):
+        s = store.script(book_id)
+        prev = s.get("base_narrator") if isinstance(s.get("base_narrator"), dict) else None
+        if prev is None:
+            prev = choose_base_narrator(s, request.app[VOICES_KEY], request.app[CONFIG_KEY_REF], book)
+        changed = prev.get("voice") != v.id
+        s["base_narrator"] = {
+            "voice": v.id,
+            "gender": prev.get("gender") or "unknown",
+            "mc": prev.get("mc"),
+            "user": True,
+        }
+        nv = dict(s.get("narrator_voiced") or {})
+        if changed or not nv.get("complete") or nv.get("voice") != v.id:
+            nv.update(voice=v.id, complete=False, voiced=0, updated=round(time.time()))
+            s["narrator_voiced"] = nv
+        store.save_script(book_id, s)
+    mark_dirty(request.app, book_id)
+    if ANALYZER_KEY in request.app:
+        request.app[ANALYZER_KEY].wake_narrator()
+    return web.json_response(ScriptStore.public(s))
+
+
 async def patch_character(request: web.Request) -> web.Response:
     """Rename, voice, profile, aliases, role or merge_into; each kept as a report of incorrect analysis."""
     from . import reports
@@ -4598,6 +4720,8 @@ def setup(app: web.Application) -> None:
     r.add_post("/api/books/{book}/analyze", analyze)
     r.add_patch("/api/books/{book}/lines/{line}", patch_line)
     r.add_patch("/api/books/{book}/narration", patch_narration)
+    r.add_patch("/api/books/{book}/narrator-voice", patch_narrator_voice)
+    r.add_patch("/api/books/{book}/base-narrator", patch_base_narrator)
     r.add_patch("/api/books/{book}/characters/{character}", patch_character)
     r.add_post("/api/books/{book}/cast", cast)
     from .roles import classify_route

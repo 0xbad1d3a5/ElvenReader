@@ -1105,6 +1105,44 @@ async function bookSettingsView(id) {
         () => api("POST", `/api/books/${id}/cast`, { own_voices_for: ["supporting"] })) : null,
     ].filter(Boolean);
 
+    // Base narrator (pre-voiced read)
+    const narrVoices = voices.voices.filter(v => v.source !== "character");
+    const curBaseVoice = (script && script.base_narrator_voice) || "";
+    const baseSel = h("select", { style: { minWidth: "14em" } },
+      ...narrVoices.map(v => h("option", { value: v.id }, v.name)));
+    if (curBaseVoice && narrVoices.some(v => v.id === curBaseVoice)) baseSel.value = curBaseVoice;
+    else if (voices.default && narrVoices.some(v => v.id === voices.default)) baseSel.value = voices.default;
+    const baseMsg = h("span", { class: "small muted basemsg" });
+    const saveBase = h("button", { class: "primary", disabled: !narrVoices.length || baseSel.value === curBaseVoice,
+      onclick: async () => {
+        const vid = baseSel.value;
+        if (!vid || vid === curBaseVoice) return;
+        const vname = voiceName(vid);
+        if (!confirm(`Change this book\u2019s base narrator to \u201c${vname}\u201d and queue a narrator-only re-voicing run? ` +
+          "Pre-voiced narrator lines will be replaced in the background (characterized lines stay untouched).")) return;
+        saveBase.disabled = true;
+        try {
+          await api("PATCH", `/api/books/${id}/base-narrator`, { voice: vid });
+        } catch (e) {
+          saveBase.disabled = false;
+          alert(e.message);
+          return;
+        }
+        await render();
+        flash($("#bs .basemsg"), "\u2713 Queued for narrator re-voicing");
+      } }, "Save & re-voice");
+    baseSel.addEventListener("change", () => { saveBase.disabled = !baseSel.value || baseSel.value === curBaseVoice; });
+    const nvProg = (script && script.narrator_voiced_progress) || {};
+    const baseTotal = nvProg.segments || bookFile.segments || 0;
+    const baseDone = nvProg.voiced != null ? nvProg.voiced : (bookFile.voiced_base || 0);
+    const baseStatus = script && script.narrator_voiced
+      ? `Pre-voiced: ${baseDone.toLocaleString()} / ${baseTotal.toLocaleString()} passages in ${voiceName(curBaseVoice)} (complete).`
+      : baseDone > 0 && baseTotal > 0
+        ? `Pre-voiced: ${baseDone.toLocaleString()} / ${baseTotal.toLocaleString()} passages (queued for remaining passages).`
+        : curBaseVoice
+          ? `Assigned: ${voiceName(curBaseVoice)}${script && script.base_narrator_user ? " (set by you)" : " (auto from MC gender)"} \u2014 queued for narrator-only pre-voicing after text analysis.`
+          : "Assigned automatically once text analysis finishes.";
+
     // Analysis
     const st = script || { status: "none", progress: 0, detail: "" };
     const analyse = (body, question) => async () => {
@@ -1128,6 +1166,12 @@ async function bookSettingsView(id) {
             h("span", { class: "vn" }, (v.volume || []).length ? volumeLabel(v) : "\u2014"),
             v.id === id ? h("span", {}, v.title, h("span", { class: "muted small" }, " \u00b7 this book"))
               : h("a", { href: `/books/${v.id}/settings` }, v.title)))) : null),
+      card("Base narrator (pre-voiced read)",
+        h("div", { style: { display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" } }, baseSel, saveBase, baseMsg),
+        h("div", { class: "small", style: { marginTop: "6px" } }, baseStatus),
+        note("Used to pre-voice the book\u2019s narrator-only read (.base.opus). Changing it here queues a replacement run " +
+          "in the background without touching characterized voices. The reader\u2019s person button only changes live narration " +
+          "for this book and never overwrites pre-voiced lines.")),
       card(`Pronunciations${info.series ? ` for ${info.series}` : ""}`,
         entries.length ? h("div", { class: "plist" }, ...entries.map(e => h("div", { class: "prow" },
           h("span", { class: "pt" }, e.term), h("span", { class: "pr" }, e.respelling || e.phonemes),
@@ -2086,18 +2130,44 @@ async function voicesView() {
   }
   $("header").append(h("button", { class: "primary", onclick: () => newVoice() }, "New voice"));
   function render() {
-    const q = ($("#vsearch").value || "").toLowerCase();
-    const rows = voices.filter(v => !q || [v.name, v.description, v.instruct, usedByText(v)].join(" ").toLowerCase().includes(q));
-    $("#vlist").replaceChildren(h("p", { class: "small muted" },
-      `${voices.length} voices. Editing a voice changes it for everyone who uses it, unless you make a copy; the previous version is kept for undo.`),
-      h("table", { class: "vt" },
-        h("tr", {}, h("th", {}, ""), h("th", {}, "Voice"), h("th", {}, "Used by"), h("th", {}, "")),
-        ...rows.map(v => h("tr", {},
-          h("td", {}, h("button", { title: "Play the reference clip", onclick: () => playPath(`/api/voices/${v.id}/audio`) }, "\u25B6")),
-          h("td", {}, h("div", {}, h("b", {}, v.name), h("span", { class: "muted small" }, ` \u00b7 ${v.source}${v.language ? " \u00b7 " + v.language : ""}`)),
-            h("div", { class: "small muted" }, v.description || v.instruct || "")),
-          h("td", { class: "small" }, usedByText(v)),
-          h("td", {}, h("button", { onclick: () => openVoiceEditor(v.id, { onChange: load }) }, "Edit"))))));
+    const q = ($("#vsearch").value || "").trim().toLowerCase();
+    const matches = (v) => !q || [v.name, v.description, v.instruct, usedByText(v)].join(" ").toLowerCase().includes(q);
+    const narrators = voices.filter(v => v.source !== "character" && matches(v));
+    const characters = voices.filter(v => v.source === "character" && matches(v));
+    const table = (list, isNarrator) => h("table", { class: "vt" },
+      h("tr", {}, h("th", {}, ""), h("th", {}, "Voice"), h("th", {}, "Used by"), h("th", {}, "")),
+      ...list.map(v => h("tr", {},
+        h("td", {}, h("button", { title: "Play the reference clip", onclick: () => playPath(`/api/voices/${v.id}/audio`) }, "\u25B6")),
+        h("td", {}, h("div", {}, h("b", {}, v.name),
+          v.id.startsWith("pool-") ? h("span", { class: "muted small" }, " \u00b7 pool") : null,
+          h("span", { class: "muted small" }, ` \u00b7 ${v.source}${v.language ? " \u00b7 " + v.language : ""}`)),
+          h("div", { class: "small muted" }, v.description || v.instruct || "")),
+        h("td", { class: "small" }, isNarrator && !v.used_by.length ? h("span", { class: "muted" }, "Available for any book") : usedByText(v)),
+        h("td", {}, h("button", { onclick: () => openVoiceEditor(v.id, { onChange: load }) }, "Edit")))));
+    const totalNarr = voices.filter(v => v.source !== "character").length;
+    const totalChar = voices.length - totalNarr;
+    const sections = [];
+    if (!q || narrators.length) {
+      sections.push(
+        h("h3", { style: { margin: "14px 0 6px" } }, `Narrator voices (${narrators.length})`),
+        narrators.length ? table(narrators, true) : h("p", { class: "small muted" }, "No narrator voices yet."),
+      );
+    }
+    if (!q || characters.length) {
+      sections.push(
+        h("h3", { style: { margin: "22px 0 6px" } }, `Character voices (${characters.length})`),
+        characters.length ? table(characters, false) : h("p", { class: "small muted" }, "No character voices yet."),
+      );
+    }
+    if (q && !narrators.length && !characters.length) {
+      sections.push(h("p", { class: "small muted" }, `No voices match \u201c${q}\u201d.`));
+    }
+    $("#vlist").replaceChildren(
+      h("p", { class: "small muted" },
+        `${totalNarr} narrator voice${totalNarr === 1 ? "" : "s"}, ${totalChar} character voice${totalChar === 1 ? "" : "s"}. ` +
+        "Editing a voice changes it for everyone who uses it, unless you make a copy; the previous version is kept for undo."),
+      ...sections,
+    );
   }
   load().catch(e => tokenScreen.shown || $("#vlist").replaceChildren(h("p", {}, "Error: " + e.message)));
 }
@@ -2885,18 +2955,9 @@ async function openCharacterEditor(bookId, cid, opts = {}) {
 }
 
 async function bookView(id) {
-  // Admin follows the server's default_voice across all books and devices; non-admin users keep a browser-wide choice.
-  const savedNarrator = ME.owner ? "" : (localStorage.getItem("narrator") || localStorage.getItem("narrator:" + id) || "");
-  if (ME.owner) {
-    localStorage.removeItem("narrator:" + id);
-    localStorage.removeItem("narrator");
-  } else if (!localStorage.getItem("narrator") && savedNarrator) {
-    localStorage.setItem("narrator", savedNarrator);
-    localStorage.removeItem("narrator:" + id);
-  }
   const st = {
     id, book: null, script: null, voices: [], engines: [], chapter: 0,
-    narrator: savedNarrator,
+    narrator: "",
     bookNarrator: "",
     characterization: localStorage.getItem(CHAR_KEY) !== "0",
     units: [], playing: -1, audio: new Audio(), fetches: new Map(), session: null, pictures: {},
@@ -2916,6 +2977,7 @@ async function bookView(id) {
     return;
   }
   st.bookNarrator = st.script.base_narrator_voice || "";
+  st.narrator = st.script.narrator_voice || (st.script.can_edit === false ? (localStorage.getItem("narrator:" + id) || "") : "");
   const first = st.book.chapters.findIndex(c => c.quotes.length > 0);
   const fromHash = new URLSearchParams(location.hash.slice(1)).get("c");
   // A chapter in the address (a link to it) wins; otherwise the book opens where this profile left it.
@@ -3247,18 +3309,17 @@ async function bookView(id) {
     const active = activeNarrator();
     const pick = async (vid) => {
       if (!vid || vid === active) return;
-      if (ME.owner) {
-        const prevDefault = st.defaultVoice, prevOverride = st.narrator;
-        st.defaultVoice = vid;
-        st.narrator = vid === st.bookNarrator ? "" : vid;
-        localStorage.removeItem("narrator:" + st.id);
-        localStorage.removeItem("narrator");
+      if (st.script.can_edit !== false) {
+        const prev = st.narrator;
+        st.narrator = vid;
         renderSelectors(); renderCast(); renderVoiceNames();
         try {
-          await api("PUT", "/api/settings", { default_voice: vid });
+          const { data } = await api("PATCH", `/api/books/${st.id}/narrator-voice`, { voice: vid });
+          st.script = { ...st.script, ...data };
+          st.narrator = st.script.narrator_voice || "";
+          st.bookNarrator = st.script.base_narrator_voice || "";
         } catch (e) {
-          st.defaultVoice = prevDefault;
-          st.narrator = prevOverride;
+          st.narrator = prev;
           renderSelectors(); renderCast(); renderVoiceNames();
           alert(e.message);
           return;
@@ -3267,8 +3328,7 @@ async function bookView(id) {
         return;
       }
       st.narrator = vid;
-      localStorage.setItem("narrator", vid);
-      localStorage.removeItem("narrator:" + st.id);
+      localStorage.setItem("narrator:" + st.id, vid);
       flushAudio(); renderSelectors(); renderCast(); renderVoiceNames();
     };
     const toggleCharacterization = () => {
@@ -3757,6 +3817,7 @@ async function bookView(id) {
   async function reloadScript() {
     st.script = await get(`/api/books/${st.id}/script`);
     st.bookNarrator = st.script.base_narrator_voice || "";
+    if (st.script.can_edit !== false) st.narrator = st.script.narrator_voice || "";
     renderAll();
   }
 
@@ -4013,6 +4074,7 @@ async function bookView(id) {
       const before = Object.keys(st.script.lines).length;
       st.script = await get(`/api/books/${st.id}/script`);
       st.bookNarrator = st.script.base_narrator_voice || "";
+      if (st.script.can_edit !== false) st.narrator = st.script.narrator_voice || "";
       renderStatus(); renderCast(); renderSelectors();
       if (Object.keys(st.script.lines).length !== before && !st.session && !$("#dlg").open) renderText();
       if (!BUSY.includes(st.script.status)) { st.voices = (await get("/api/voices?all=1")).voices; renderAll(); }

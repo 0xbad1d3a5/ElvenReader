@@ -226,7 +226,7 @@ def ensure_base_narrator(app: web.Application, book_id: str, *, save: bool = Tru
     existing = script.get("base_narrator")
     if (
         isinstance(existing, dict)
-        and existing.get("gender") in ("male", "female")
+        and (existing.get("user") or existing.get("gender") in ("male", "female"))
         and existing.get("voice")
         and voices.get(existing["voice"]) is not None
     ):

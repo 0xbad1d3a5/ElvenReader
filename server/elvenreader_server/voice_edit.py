@@ -156,9 +156,6 @@ def voice_usage(app: web.Application) -> dict[str, list[dict]]:
                     out.setdefault(c["voice"], []).append(
                         {"book": book_id, "title": title, "series": series, "character": cid,
                          "name": c.get("name", cid), "aliases": c.get("aliases", []), "role": c.get("role")})
-    default = app[CONFIG_KEY].default_voice
-    if default:
-        out.setdefault(default, []).append({"default": True, "name": "Default reader voice"})
     return out
 
 
