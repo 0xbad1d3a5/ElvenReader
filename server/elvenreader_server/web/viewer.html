@@ -34,12 +34,6 @@
   .spinslot { position:relative; display:inline-block; } .spinslot .glyph { visibility:hidden; }
   .spinslot .spin { position:absolute; left:50%; top:50%; margin:-.425em 0 0 -.425em; }
   @keyframes playsweep { to { transform:translateX(100%); } }
-  @media (prefers-reduced-motion: reduce) {
-    button.loading::after { animation:none; transform:none; background:none; }
-    .spin { animation-duration:2s; }
-    button.loading { animation:playpulse 1.4s ease-in-out infinite; }
-  }
-  @keyframes playpulse { 50% { opacity:.55; } }
   header { display:flex; gap:12px; align-items:center; padding:10px 16px; border-bottom:1px solid var(--line); background:var(--card); position:sticky; top:0; z-index:5; flex-wrap:wrap; }
   header h1 { font-size:17px; margin:0; }
   /* Pushes what follows to the right edge; it takes no room of its own, so it never makes the header wrap. */

@@ -702,7 +702,7 @@ with `scripts\add_scene_breaks.py --narration`.
   next/previous chapter. If the browser still refuses to start a passage, the reader says so
   rather than hanging. While the PC is still making the passage about to play, the play
   button shows a spinning ring in place of ■, and a band of light sweeps
-  across it; with reduced motion the ring turns slowly and the button pulses. Every other button that
+  across it. Every other button that
   makes speech or a voice does the same while it works, keeping its size and label (a ▶ becomes the
   ring; other buttons keep their text and just shimmer; no progress text): *Generate Voice*, *↓ Younger* / *↑ Older*,
   *Say it*, *Design voice from profile*, ▶ on a character's lines page and the pronunciation
