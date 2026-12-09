@@ -684,10 +684,9 @@ with `scripts\add_scene_breaks.py --narration`.
   with just the text and these buttons, which then fade when you don't move; there its corners turn
   inward to leave (Esc, or leaving full screen, also ends it). An error while playing shows just above them.
 * **Screen on while reading aloud:** the sun at the top right, on unless you turn it off (kept per
-  device). The Screen Wake Lock API needs HTTPS and phones open the site over plain http://, so a
-  hidden video plays a loop of silence while the reader plays: Chrome keeps the screen on for a
-  video playing audibly on a visible page, and an audio track at a volume above 0 counts even if
-  silent.
+  device). Uses the native Screen Wake Lock API on HTTPS (re-acquiring automatically when returning
+  to the page), falling back to a hidden video playing a 48 kHz loop of silence only when Wake Lock
+  is unavailable or rejected (e.g. plain http:// on LAN).
 * **Sleep timer:** the moon at the top right, next to Pronunciations and Book settings. A tap
   sets it to stop at the end of the next chapter (the one playing counts as the first of two),
   and the button counts down (*2ch*, *1ch*; *60m* … *18s* for a time). A tap while it runs offers

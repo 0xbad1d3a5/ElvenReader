@@ -584,7 +584,9 @@ const PLAYERS = new Set();  // audio elements, to tell the server someone is lis
    stays a media player (with the lock screen's controls, Media Session) and the next passage starts when the last
    one ends. */
 let keepAliveAudio = null, silenceUrl = null;
-const silence = () => silenceUrl || (silenceUrl = URL.createObjectURL(wav(new Uint8Array(8000 * 2 * 10), 8000)));  // 10 s
+// 6 s of 48 kHz PCM16 silence (~576 KB): stays above Chrome Android's 5 s media threshold while matching
+// Opus and mobile hardware's native 48 kHz sample rate (8 kHz WAVs degraded mobile audio routing).
+const silence = () => silenceUrl || (silenceUrl = URL.createObjectURL(wav(new Uint8Array(48000 * 2 * 6), 48000)));
 function keepAlive() {
   if (!keepAliveAudio) {
     keepAliveAudio = new Audio(silence());
@@ -594,14 +596,14 @@ function keepAlive() {
   return keepAliveAudio;
 }
 
-/* Keeping the screen on while reading aloud (the sun in the reader's top bar; on unless turned off, per device). The
-   Screen Wake Lock API needs HTTPS, and phones open the site over plain http:// on the network. Chrome keeps the
-   screen on for a video playing audibly on a visible page, where audibly means an audio track at a volume above 0
-   (blink VideoWakeLock): silence counts, and it needn't be seen. So a hidden video plays the loop of silence. */
+/* Keeping the screen on while reading aloud (the sun in the reader's top bar; on unless turned off, per device).
+   Prefer the native Screen Wake Lock API on HTTPS so no hidden <video> competes with mobile audio routing;
+   fall back to a hidden video playing the 48 kHz silence loop only when Wake Lock is unavailable or rejected
+   on a visible page (e.g. plain http:// on LAN). */
 const SCREEN_ON_KEY = "elvenreader-screen-on";
 const keepScreenOn = () => localStorage.getItem(SCREEN_ON_KEY) !== "0";
-let awakeVideo = null;
-function screenAwake(on) {
+let awakeVideo = null, wakeLock = null, wakeLockPending = false, screenAwakeWanted = false;
+function awakeVideoFallback(on) {
   if (on && !awakeVideo) {
     awakeVideo = h("video", { playsinline: true, "aria-hidden": "true", style: { display: "none" } });
     awakeVideo.loop = true;
@@ -612,6 +614,33 @@ function screenAwake(on) {
   if (on) awakeVideo.play().catch(() => {});
   else awakeVideo.pause();
 }
+function screenAwake(on) {
+  screenAwakeWanted = !!on;
+  if (!on) {
+    if (wakeLock) { const lock = wakeLock; wakeLock = null; lock.release().catch(() => {}); }
+    awakeVideoFallback(false);
+    return;
+  }
+  if ("wakeLock" in navigator && navigator.wakeLock && typeof navigator.wakeLock.request === "function") {
+    if (wakeLock || wakeLockPending) return;
+    if (document.visibilityState !== "visible") return;  // re-acquired on visibilitychange
+    wakeLockPending = true;
+    navigator.wakeLock.request("screen").then(lock => {
+      wakeLockPending = false;
+      if (!screenAwakeWanted) { lock.release().catch(() => {}); return; }
+      wakeLock = lock;
+      lock.addEventListener("release", () => { if (wakeLock === lock) wakeLock = null; });
+    }).catch(() => {
+      wakeLockPending = false;
+      if (screenAwakeWanted && document.visibilityState === "visible") awakeVideoFallback(true);
+    });
+    return;
+  }
+  awakeVideoFallback(true);
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && screenAwakeWanted && keepScreenOn()) screenAwake(true);
+});
 
 /* ------------------------------------------------------------------ activity and GPU banner */
 
