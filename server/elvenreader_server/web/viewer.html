@@ -226,9 +226,10 @@
   details.tier > summary { cursor:pointer; font-size:12.5px; font-weight:600; color:var(--muted); margin:10px 0 2px; list-style-position:inside; }
   .menu { position:fixed; z-index:50; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:4px;
     min-width:250px; max-width:92vw; box-shadow:0 8px 24px #0005; }
-  .menu button { display:block; width:100%; text-align:left; border:0; background:none; padding:6px 10px; border-radius:5px; }
+  .menu button { display:flex; align-items:center; gap:8px; width:100%; text-align:left; border:0; background:none; padding:6px 10px; border-radius:5px; }
   .menu button:hover { background:var(--line); } .menu hr { border:0; border-top:1px solid var(--line); margin:4px 0; }
-  .menu .lbl { font-size:12px; color:var(--muted); padding:4px 10px 0; }
+  .menu .mchk { width:14px; height:14px; flex:none; display:inline-flex; align-items:center; justify-content:center; }
+  .menu .lbl { font-size:12px; color:var(--muted); padding:6px 10px 2px; }
   .mebtn { background:none; border:0; box-shadow:none; padding:2px 0; color:var(--muted); cursor:pointer; }
   .mebtn:hover { color:inherit; text-decoration:underline; }
   /* The visible screen's height (dvh): on a phone 100vh is the height with the browser's toolbar hidden, which left the
@@ -1123,12 +1124,20 @@ async function bookSettingsView(id) {
 }
 
 /* Shared popup menu below `anchor`: items are {text, run, title, on}, "-" or {label}. */
+const MENU_CHECK_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" ' +
+  'stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.5"/></svg>';
 function popMenu(anchor, items) {
   document.querySelectorAll(".menu").forEach(m => m.remove());
+  const hasCheck = items.some(it => it && typeof it === "object" && it.on !== undefined);
+  const checkSlot = (on) => {
+    const s = h("span", { class: "mchk", "aria-hidden": "true" });
+    if (on) s.innerHTML = MENU_CHECK_SVG;
+    return s;
+  };
   const m = h("div", { class: "menu", role: "menu" }, ...items.map(it => it === "-" ? h("hr")
     : it.label ? h("div", { class: "lbl" }, it.label)
     : h("button", { type: "button", title: it.title || "", onclick: () => { m.remove(); it.run(); } },
-        it.on === undefined ? "" : (it.on ? "\u2713 " : "\u2003 "), it.text)));
+        hasCheck ? checkSlot(!!it.on) : null, h("span", {}, it.text))));
   (anchor.closest("dialog") || document.body).append(m);
   const r = anchor.getBoundingClientRect(), w = m.offsetWidth, mh = m.offsetHeight;
   // Below the button, or above it when it sits low (the reading controls).
