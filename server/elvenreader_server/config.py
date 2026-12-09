@@ -132,6 +132,14 @@ class ServerConfig:
     llm_remote_model: str = ""
     llm_remote_label: str = ""  # its name in Settings, e.g. "2× CMP 170HX"
     llm_remote_owner: str = "elvenreader"  # X-Queue-Owner header for a queueing proxy in front of the server
+    # Automatic narrator-only voice selection by main character gender (optional voice IDs; when empty,
+    # auto-matches narrator voices named "The Storyteller" / "Narrator Myne").
+    narrator_voice_male: str = ""
+    narrator_voice_female: str = ""
+    # Remote OpenAI-compatible TTS endpoint (/v1/audio/speech) used to pre-voice narrator-only reads during
+    # analysis backfill. When empty, reuses llm_remote_url if set.
+    tts_remote_url: str = ""
+    tts_remote_model: str = "omnivoice"
     # Engine used to create character voices from a description. When it isn't the speech model it runs
     # as a voice designer next to it, loaded while voices are designed and unloaded after designer_idle_s.
     voice_design_engine: str = "qwen3tts"

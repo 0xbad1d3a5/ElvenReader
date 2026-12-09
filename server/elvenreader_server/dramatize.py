@@ -632,6 +632,11 @@ class ScriptStore:
             "narration_fixed": script.get("narration_fixed") or {},
             # Sorting the cast into tiers: {"running": true} / {"done": true, ...} / {"error": "..."}.
             "roles_state": script.get("roles_state"),
+            # MC-gender-matched narrator voice and pre-voicing state (narrator_voice.py).
+            "base_narrator_voice": (script.get("base_narrator") or {}).get("voice") or None,
+            "base_narrator_gender": (script.get("base_narrator") or {}).get("gender") or None,
+            "narrator_voiced": bool((script.get("narrator_voiced") or {}).get("complete")),
+            "narrator_voiced_progress": script.get("narrator_voiced") or None,
         }
 
 
@@ -2364,6 +2369,8 @@ class Analyzer:
         # Background GPU work while the site is idle runs one thing at a time (an LLM step, or a book's
         # automatic casting), so the LLM and the voice designer don't keep evicting each other.
         self.background = asyncio.Lock()
+        # Current narrator-only pre-voicing job (narrator_voice.py), for /api/queue.
+        self.narrator_current: dict | None = None
 
     def start(self) -> None:
         from .app import ENGINES_KEY
@@ -2465,6 +2472,8 @@ class Analyzer:
         import aiohttp
 
         async with aiohttp.ClientSession() as session:
+            # Ensure every already-done book has its MC-gender base_narrator chosen (pure local metadata).
+            self._ensure_all_base_narrators()
             # Characters still on the old voice pool move to the new one first (minutes), before a resumed analysis.
             await self._backfill_pool(session, finish=True)
             while True:
@@ -2472,6 +2481,7 @@ class Analyzer:
                     await self._backfill_pool(session)
                     await self._backfill_spoken_forms(session)
                     await self._backfill_deliveries(session)
+                    await self._backfill_narrator_audio(session)
                 book_id = await self.queue.get()
                 first = self._first_volume_waiting(book_id)
                 if first != book_id:  # an earlier volume of its series is waiting: that one first
@@ -2554,6 +2564,106 @@ class Analyzer:
                     return
                 if not self.queue.empty():
                     return  # a book is waiting for its analysis
+
+    def _ensure_all_base_narrators(self) -> None:
+        """Compute and persist MC-gender base_narrator for every finished book lacking one."""
+        from .narrator_voice import ensure_base_narrator
+
+        for book_id in self.store.ids():
+            s = self.store.script(book_id)
+            if s.get("status") != "done":
+                continue
+            try:
+                ensure_base_narrator(self.app, book_id, save=True)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("%s: could not choose base narrator (%s)", book_id, exc)
+
+    def _narrator_pending_books(self) -> list[str]:
+        """Finished books that still need narrator-only pre-voicing, most recently read/updated first."""
+
+        def last_heard(book_id: str) -> float:
+            s = self.store.script(book_id)
+            eb_mtime = 0.0
+            try:
+                eb_mtime = (self.store.dir(book_id) / "book.elvenbook").stat().st_mtime
+            except (OSError, ValueError):
+                pass
+            return max(eb_mtime, float(s.get("updated") or 0.0))
+
+        pending = []
+        for book_id in sorted(self.store.ids(), key=last_heard, reverse=True):
+            s = self.store.script(book_id)
+            if s.get("status") != "done":
+                continue
+            nv = s.get("narrator_voiced") or {}
+            base_voice = (s.get("base_narrator") or {}).get("voice")
+            if nv.get("complete") and (not base_voice or nv.get("voice") == base_voice):
+                continue
+            pending.append(book_id)
+        return pending
+
+    async def _backfill_narrator_audio(self, session) -> None:
+        """Pre-voice narrator-only reads (.base.opus) via remote OmniVoice once the LLM queue is empty.
+        Yields immediately if a new book enters the analysis queue so 170HX doesn't thrash between models."""
+        from .app import VOICES_KEY
+        from .narrator_voice import ensure_base_narrator, remote_tts_url, voice_book_narrator
+
+        if not remote_tts_url(self.llm.cfg):
+            return
+        self._ensure_all_base_narrators()
+        while self.queue.empty():
+            pending = self._narrator_pending_books()
+            if not pending:
+                return
+            book_id = pending[0]
+            summary = self.store.summary(book_id) or {}
+            base_info = ensure_base_narrator(self.app, book_id, save=True)
+            vid = base_info.get("voice") or ""
+            v = self.app[VOICES_KEY].get(vid) if vid else None
+            self.narrator_current = {
+                "id": book_id,
+                "kind": "narrator_voice",
+                "title": summary.get("title", book_id),
+                "voice": vid,
+                "voice_name": v.name if v else vid,
+                "gender": base_info.get("gender", "unknown"),
+                "voiced": 0,
+                "segments": 0,
+                "progress": 0.0,
+                "remaining_books": len(pending),
+                "started": time.time(),
+                "failed": 0,
+                "last_failure": None,
+            }
+
+            def _progress(done: int, total: int) -> None:
+                if self.narrator_current and self.narrator_current["id"] == book_id:
+                    self.narrator_current["voiced"] = done
+                    self.narrator_current["segments"] = total
+                    self.narrator_current["progress"] = (done / total) if total else 1.0
+
+            def _failure(why: str) -> None:
+                if self.narrator_current and self.narrator_current["id"] == book_id:
+                    self.narrator_current["failed"] += 1
+                    self.narrator_current["last_failure"] = (time.time(), why)
+
+            try:
+                res = await voice_book_narrator(
+                    self.app, session, book_id,
+                    should_yield=lambda: not self.queue.empty(),
+                    on_progress=_progress,
+                    on_failure=_failure,
+                )
+                logger.info("%s: narrator pre-voicing %s", book_id, res)
+                if res.get("error") or res.get("skipped") or res.get("yielded"):
+                    return
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("%s: narrator pre-voicing failed (%s)", book_id, exc)
+                return
+            finally:
+                self.narrator_current = None
 
     async def _score_deliveries(self, session, book_id: str) -> None:
         """Scores the deliveries of every passage that has lines without the model's confidence, then marks the
@@ -3089,6 +3199,11 @@ class Analyzer:
 
             series_memory.seed(self.app, book_id, fresh, earlier_only=False)
             prune_characters(fresh)
+            from .app import VOICES_KEY
+            from .narrator_voice import choose_base_narrator
+
+            if VOICES_KEY in self.app:
+                fresh["base_narrator"] = choose_base_narrator(fresh, self.app[VOICES_KEY], self.llm.cfg, book)
             self.store.save_script(book_id, fresh)
         logger.info("analysed %s: %d lines", book_id, len(fresh["lines"]))
         await self._cast_new_speakers(book_id, fresh)
@@ -3516,11 +3631,67 @@ def _queue_json(app: web.Application, hidden: set[str] = frozenset()) -> dict:
                 "lines": len(s.get("lines", {})), "cover": store.cover(book_id) is not None,
                 "cover_v": cover_version(store, book_id)}
 
+    from .app import VOICES_KEY
+    from .narrator_voice import remote_tts_url
+
+    voices = app.get(VOICES_KEY)
+
+    def _voice_name(vid: str) -> str:
+        if not vid or voices is None:
+            return vid
+        v = voices.get(vid)
+        return v.name if v is not None else vid
+
     casting = [b for b in store.ids() if store.script(b).get("status") == "casting" and b not in hidden]
     current = analyzer.current if analyzer.current not in hidden else None
-    return {"current": {**item(current), **analyzer.job_stats()} if current else None,
+    nv_raw = analyzer.narrator_current if (analyzer.narrator_current and analyzer.narrator_current.get("id") not in hidden) else None
+    nv_cur = None
+    if nv_raw is not None:
+        now = time.time()
+        last = nv_raw.get("last_failure")
+        nv_cur = {
+            **item(nv_raw["id"]),
+            "kind": "narrator_voice",
+            "job_label": "Narrator-only audio",
+            "voice": nv_raw.get("voice", ""),
+            "voice_name": nv_raw.get("voice_name", ""),
+            "gender": nv_raw.get("gender", "unknown"),
+            "voiced": nv_raw.get("voiced", 0),
+            "segments": nv_raw.get("segments", 0),
+            "progress": nv_raw.get("progress", 0.0),
+            "detail": f"{nv_raw.get('voiced', 0)} / {nv_raw.get('segments', 0)} passages · {nv_raw.get('voice_name') or nv_raw.get('voice') or ''}",
+            "elapsed_s": round(now - float(nv_raw.get("started") or now)),
+            "failed": int(nv_raw.get("failed") or 0),
+            **({"last_failure": last[1][:300], "last_failure_ago_s": round(now - last[0])} if last else {}),
+        }
+
+    pending_nv = [b for b in analyzer._narrator_pending_books() if b not in hidden] if remote_tts_url(analyzer.llm.cfg) else []
+    active_nv_id = nv_cur["id"] if nv_cur else None
+
+    def nv_item(book_id: str) -> dict:
+        s = store.script(book_id)
+        bn = s.get("base_narrator") or {}
+        nv = s.get("narrator_voiced") or {}
+        vid = bn.get("voice") or ""
+        return {
+            **item(book_id),
+            "kind": "narrator_voice",
+            "voice": vid,
+            "voice_name": _voice_name(vid),
+            "gender": bn.get("gender", "unknown"),
+            "voiced": nv.get("voiced", 0),
+            "segments": nv.get("segments", 0),
+        }
+
+    narrator_queued = [nv_item(b) for b in pending_nv if b != active_nv_id]
+    active_job = ({**item(current), "kind": "analysis", "job_label": "Text analysis", **analyzer.job_stats()}
+                  if current else nv_cur)
+    return {"current": active_job,
             "queued": [item(b) for b in analyzer.queue.items if b not in hidden],
-            "casting": [item(b) for b in casting]}
+            "casting": [item(b) for b in casting],
+            "narrator_voicing": nv_cur,
+            "narrator_queued": narrator_queued,
+            "narrator_remaining": len(pending_nv)}
 
 
 def _queue_answer(request: web.Request) -> web.Response:
@@ -3604,6 +3775,8 @@ async def list_books(request: web.Request) -> web.Response:
             "lines": len(public["lines"]),
             "characters": len(public["characters"]),
             "voiced": sum(1 for c in public["characters"] if c.get("voice")),
+            "base_narrator_voice": public["base_narrator_voice"],
+            "narrator_voiced": public["narrator_voiced"],
             "cover": store.cover(book_id) is not None,
             "cover_v": cover_version(store, book_id),
             "updated": s.get("updated") or summary.get("uploaded", 0),

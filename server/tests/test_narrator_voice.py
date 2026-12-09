@@ -1,0 +1,282 @@
+"""Tests for MC-gender narrator selection, remote OmniVoice pre-voicing, and direct base TTS playback."""
+from __future__ import annotations
+
+import dataclasses
+import json
+import zipfile
+
+import aiohttp
+from aiohttp import web
+import pytest
+
+from elvenreader_server import bookfile, narrator_voice
+from elvenreader_server.app import CACHE_KEY, CONFIG_KEY, make_app
+from elvenreader_server.audio import OPUS_CONTENT_TYPE, wav_bytes
+from elvenreader_server.config import ServerConfig
+from elvenreader_server.dramatize import DRAMA_STORE_KEY, ScriptStore
+from elvenreader_server.engines.registry import FAKE_ENGINE
+from elvenreader_server.voices import VoiceStore
+
+TOKEN = "testtoken"
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
+BOOK_ID = "abcdef0123456789"
+Q, E = "\u201c", "\u201d"
+PARAS = [
+    "Morning came to the castle.",
+    f"{Q}Good morning,{E} Anna said.",
+    "The bells rang out across the town.",
+]
+QUOTES = [["c0p1q0", 1, 0, len(f"{Q}Good morning,{E}")]]
+BOOK = {
+    "title": "Chronicles of Test, Vol. 1",
+    "author": "Author",
+    "language": "en",
+    "chapters": [{"title": "Chapter 1", "paragraphs": PARAS, "quotes": QUOTES}],
+}
+
+
+def make_cfg(tmp_path, **kw) -> ServerConfig:
+    kw.setdefault("idle_after_s", 0.5)
+    kw.setdefault("design_pause_s", 0.5)
+    kw.setdefault("llm_url", "http://127.0.0.1:9/v1")
+    kw.setdefault("level_speech", False)
+    kw.setdefault("trim_silence", False)
+    cfg = ServerConfig(
+        token=TOKEN, default_engine="fake", preload=False,
+        sentence_pause_ms=0, synth_timeout_s=20, load_timeout_s=30,
+        book_file_sync_s=0, **kw,
+    )
+    cfg.data_dir = str(tmp_path)
+    cfg.models_dir = str(tmp_path / "models")
+    return cfg
+
+
+def add_narrator_voices(root) -> VoiceStore:
+    store = VoiceStore(root / "voices")
+    store.add("The Storyteller", wav_bytes(b"\x10\x00" * 2400, 24000), "Storyteller ref.", voice_id="story")
+    store.add("Narrator Myne", wav_bytes(b"\x20\x00" * 2400, 24000), "Myne ref.", voice_id="myne")
+    store.add("Fallback", wav_bytes(b"\x30\x00" * 2400, 24000), "Fallback ref.", voice_id="fallback")
+    store.add("Anna", wav_bytes(b"\x40\x00" * 2400, 24000), "Anna ref.", voice_id="ch-anna", source="character")
+    return store
+
+
+def test_choose_base_narrator_first_person_and_third_person_and_fallback(tmp_path):
+    store = add_narrator_voices(tmp_path)
+    cfg = make_cfg(tmp_path, default_voice="fallback")
+
+    # 1. First-person female dominant narrator (even with a short male side-POV) -> Narrator Myne
+    book_fp = {"chapters": [{"paragraphs": ["p"] * 10, "quotes": []}]}
+    script_fp = {
+        "characters": {
+            "myne": {"name": "Myne", "gender": "female", "role": "main"},
+            "ferd": {"name": "Ferdinand", "gender": "male", "role": "supporting"},
+        },
+        "lines": {},
+        "narration": [[0, 0, "myne"], [0, 8, "ferd"]],
+    }
+    res = narrator_voice.choose_base_narrator(script_fp, store, cfg, book_fp)
+    assert res == {"voice": "myne", "gender": "female", "mc": "myne"}
+
+    # 2. Third-person male main protagonist (most lines among role=="main") -> The Storyteller
+    script_3p = {
+        "characters": {
+            "side_f": {"name": "Side Girl", "gender": "female", "role": "supporting"},
+            "hero": {"name": "Kirito", "gender": "male", "role": "main"},
+            "heroine": {"name": "Asuna", "gender": "female", "role": "main"},
+        },
+        "lines": {
+            "q1": {"speaker": "side_f"}, "q2": {"speaker": "side_f"}, "q3": {"speaker": "side_f"},
+            "q4": {"speaker": "hero"}, "q5": {"speaker": "hero"},
+            "q6": {"speaker": "heroine"},
+        },
+        "narration": [],
+    }
+    res2 = narrator_voice.choose_base_narrator(script_3p, store, cfg)
+    assert res2 == {"voice": "story", "gender": "male", "mc": "hero"}
+
+    # 3. Unknown gender falls back to cfg.default_voice
+    script_unk = {
+        "characters": {"x": {"name": "Slime", "gender": "unknown", "role": "main"}},
+        "lines": {"q1": {"speaker": "x"}},
+        "narration": [],
+    }
+    res3 = narrator_voice.choose_base_narrator(script_unk, store, cfg)
+    assert res3 == {"voice": "fallback", "gender": "unknown", "mc": None}
+
+    # 4. Explicit config ID overrides take precedence over name matching
+    cfg_override = make_cfg(tmp_path, default_voice="fallback", narrator_voice_male="fallback")
+    res4 = narrator_voice.choose_base_narrator(script_3p, store, cfg_override)
+    assert res4 == {"voice": "fallback", "gender": "male", "mc": "hero"}
+
+    # 5. Short author afterword (<20% of paragraphs) in a third-person novel does not override main protagonist
+    book_afterword = {"chapters": [{"paragraphs": ["p"] * 100, "quotes": []}]}
+    script_afterword = {
+        "characters": {
+            "author": {"name": "Male Author", "gender": "male", "role": "extra"},
+            "heroine": {"name": "Monica", "gender": "female", "role": "main"},
+        },
+        "lines": {"q1": {"speaker": "heroine"}, "q2": {"speaker": "heroine"}},
+        "narration": [[0, 96, "author"]],  # only 4% of paragraphs (afterword)
+    }
+    res5 = narrator_voice.choose_base_narrator(script_afterword, store, cfg, book_afterword)
+    assert res5 == {"voice": "myne", "gender": "female", "mc": "heroine"}
+
+
+async def test_omnivoice_base_clips_survive_sync_and_serve_without_live_engine(aiohttp_client, tmp_path, monkeypatch):
+    from elvenreader_server import app as app_module
+
+    add_narrator_voices(tmp_path)
+    broken = dataclasses.replace(FAKE_ENGINE, id="broken", label="Broken", defaults={"fail_load": True})
+    specs = {"fake": FAKE_ENGINE, "broken": broken}
+
+    async def fake_encode_audio(pcm: bytes, rate: int, fmt: str) -> tuple[bytes, str]:
+        if fmt == "opus":
+            return b"OggS-VX-" + pcm, OPUS_CONTENT_TYPE
+        return b"ID3-MP3-" + pcm, "audio/mpeg"
+
+    monkeypatch.setattr(app_module, "encode_audio", fake_encode_audio)
+    monkeypatch.setattr(bookfile, "encode_opus", lambda pcm, rate: b"OggS-OM-" + pcm)
+    monkeypatch.setattr(bookfile, "decode_opus", lambda data, rate: data[len(b"OggS-OM-"):])
+
+    app = make_app(make_cfg(tmp_path, default_voice="story"), specs=specs)
+    store = app[DRAMA_STORE_KEY]
+    store.save_book(BOOK_ID, BOOK)
+    script = {
+        "status": "done", "progress": 1.0, "detail": "", "model": "",
+        "characters": {"anna": {"name": "Anna", "gender": "female", "role": "main", "voice": "ch-anna"}},
+        "lines": {"c0p1q0": {"speaker": "anna", "delivery": "warm"}},
+        "corrections": {}, "chunks_done": [], "narration": [],
+        "base_narrator": {"voice": "myne", "gender": "female", "mc": "anna"},
+    }
+    store.save_script(BOOK_ID, script)
+    client = await aiohttp_client(app)
+
+    # Pre-store OmniVoice .base.opus clips for ALL speakable segments (including plain third-person narration).
+    segs = bookfile.segments(BOOK, ScriptStore.public(script))
+    myne_voice = app[app_module.VOICES_KEY].get("myne")
+    entries = app_module.pronunciations_for(app, BOOK_ID)
+    batch = []
+    for idx, seg in enumerate(segs):
+        content = narrator_voice.base_content_hash(seg["text"], entries, myne_voice.fingerprint, "English")
+        batch.append({
+            "seg": seg,
+            "rate": 24000,
+            "duration": 1.5,
+            "data": b"OggS-OM-" + bytes([idx + 1]) * 400,
+            "key": f"om-key-{idx}",
+            "content": content,
+        })
+    bookfile.store_base_clips(app, BOOK_ID, batch, myne_voice, "omnivoice")
+
+    # Also synthesize a characterized clip for c0p1q0 and plain narration c0p0n0 with default engine ("fake").
+    resp_q = await client.post("/api/tts", json={
+        "text": segs[1]["text"], "book": BOOK_ID, "language": "English",
+        "voice": "ch-anna", "delivery": "warm", "format": "opus", "sentence_pause_ms": 0,
+    }, headers=AUTH)
+    char_q_bytes = await resp_q.read()
+    assert resp_q.status == 200 and char_q_bytes.startswith(b"OggS-VX-")
+
+    resp_n = await client.post("/api/tts", json={
+        "text": segs[0]["text"], "book": BOOK_ID, "language": "English",
+        "voice": "story", "format": "opus", "sentence_pause_ms": 0,
+    }, headers=AUTH)
+    assert resp_n.status == 200
+
+    # Normal bookfile.sync() must preserve ALL OmniVoice .base.opus clips without clobbering characterized clips.
+    r = bookfile.sync(app, BOOK_ID)
+    assert r["voiced"] == len(segs) and r["voiced_base"] == len(segs) and r["voiced_characterized"] == 2
+    path = tmp_path / "books" / BOOK_ID / "book.elvenbook"
+    with zipfile.ZipFile(path) as z:
+        index = json.loads(z.read("audio/index.json"))
+        for seg in segs:
+            assert f"{seg['id']}:base" in index
+            assert index[f"{seg['id']}:base"]["engine"] == "omnivoice"
+        assert z.read(index["c0p1q0"]["entry"]) == char_q_bytes
+
+    # Switch live engine to broken (fails to load): variant="base" STILL serves stored .base.opus directly!
+    app[CONFIG_KEY].default_engine = "broken"
+    resp_b = await client.post("/api/tts", json={
+        "text": segs[1]["text"], "book": BOOK_ID, "language": "English",
+        "voice": "myne", "format": "opus", "sentence_pause_ms": 0,
+        "variant": "base", "segment": segs[1]["id"],
+    }, headers=AUTH)
+    body_b = await resp_b.read()
+    assert resp_b.status == 200
+    assert resp_b.headers["X-Cache"] == "file" and resp_b.headers["X-Engine"] == "omnivoice"
+    assert resp_b.headers["X-Encoding"] == "opus" and body_b == batch[1]["data"]
+    assert app[CACHE_KEY].peek(batch[1]["key"]) is None  # never polluted PCM cache
+
+    # Fallback format (mp3) on variant="base" also works from stored .base.opus without live engine.
+    resp_mp3 = await client.post("/api/tts", json={
+        "text": segs[0]["text"], "book": BOOK_ID, "language": "English",
+        "voice": "myne", "format": "mp3", "sentence_pause_ms": 0,
+        "variant": "base", "segment": segs[0]["id"],
+    }, headers=AUTH)
+    assert resp_mp3.status == 200 and resp_mp3.headers["X-Cache"] == "file"
+    assert resp_mp3.headers["Content-Type"] == "audio/mpeg"
+    assert (await resp_mp3.read()).startswith(b"ID3-MP3-")
+
+
+async def test_voice_book_narrator_retries_and_resumes_cleanly(aiohttp_server, tmp_path, monkeypatch):
+    add_narrator_voices(tmp_path)
+    monkeypatch.setattr(narrator_voice, "REMOTE_RETRY_FIRST_S", 0.01)
+    monkeypatch.setattr(narrator_voice, "REMOTE_RETRY_MAX_S", 0.05)
+    monkeypatch.setattr(bookfile, "encode_opus", lambda pcm, rate: b"OggS-64K-" + pcm[:64])
+
+    calls: list[dict] = []
+    flaky = {"attempts": 0}
+
+    async def fake_speech(request: web.Request) -> web.Response:
+        body = await request.json()
+        flaky["attempts"] += 1
+        if flaky["attempts"] == 1:
+            return web.Response(status=429, text="busy")
+        if flaky["attempts"] == 2:
+            return web.Response(status=503, text="loading")
+        calls.append({"model": body["model"], "input": body["input"], "owner": request.headers.get("X-Queue-Owner"),
+                      "has_ref": bool(body.get("ref_audio")), "ref_text": body.get("ref_text")})
+        return web.Response(body=wav_bytes(b"\x12\x00" * 1200, 24000), content_type="audio/wav")
+
+    remote_app = web.Application()
+    remote_app.router.add_post("/v1/audio/speech", fake_speech)
+    remote = await aiohttp_server(remote_app)
+
+    cfg = make_cfg(
+        tmp_path,
+        default_voice="story",
+        tts_remote_url=f"http://127.0.0.1:{remote.port}/v1",
+        tts_remote_model="omnivoice",
+        llm_remote_owner="testowner",
+    )
+    app = make_app(cfg, specs={"fake": FAKE_ENGINE})
+    store = app[DRAMA_STORE_KEY]
+    store.save_book(BOOK_ID, BOOK)
+    store.save_script(BOOK_ID, {
+        "status": "done", "progress": 1.0, "detail": "", "model": "",
+        "characters": {"anna": {"name": "Anna", "gender": "female", "role": "main", "voice": "ch-anna"}},
+        "lines": {"c0p1q0": {"speaker": "anna", "delivery": "warm"}},
+        "corrections": {}, "chunks_done": [], "narration": [],
+    })
+
+    # First run: yield after 2 segments (simulating a newly queued LLM book).
+    async with aiohttp.ClientSession() as session:
+        res1 = await narrator_voice.voice_book_narrator(
+            app, session, BOOK_ID,
+            should_yield=lambda: len(calls) >= 2,
+            batch_size=1,
+        )
+    assert res1["yielded"] is True and res1["voiced"] == 2 and res1["segments"] == 4 and not res1["complete"]
+    assert all(c["model"] == "omnivoice" and c["owner"] == "testowner" and c["has_ref"] for c in calls)
+    assert store.script(BOOK_ID)["base_narrator"]["voice"] == "myne"  # female MC -> Narrator Myne
+
+    # Second run: resumes and voices ONLY the remaining 2 segments (total 4, not 6!).
+    async with aiohttp.ClientSession() as session:
+        res2 = await narrator_voice.voice_book_narrator(app, session, BOOK_ID, batch_size=2)
+    assert res2["complete"] is True and res2["voiced"] == 4 and res2["added"] == 2 and len(calls) == 4
+    s = store.script(BOOK_ID)
+    assert s["narrator_voiced"]["complete"] is True and s["narrator_voiced"]["voice"] == "myne"
+
+    # Third run: already complete -> 0 remote calls.
+    async with aiohttp.ClientSession() as session:
+        res3 = await narrator_voice.voice_book_narrator(app, session, BOOK_ID)
+    assert res3["complete"] is True and res3["added"] == 0 and len(calls) == 4

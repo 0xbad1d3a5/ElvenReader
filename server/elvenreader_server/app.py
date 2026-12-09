@@ -795,16 +795,9 @@ async def tts(request: web.Request) -> web.StreamResponse:
         return _json_error(413, f"Text longer than {MAX_TEXT_CHARS} characters")
     if not is_speakable(text):
         return web.Response(body=b"", headers=_audio_headers(24000))
-    try:
-        plan = SynthesisPlan(app, body, text)
-    except EngineError as exc:
-        return _json_error(exc.status, exc.detail)
-
     speed = clamp_speed(body.get("speed"))
     pause_ms = trailing_pause_ms(text, clamp_pause_ms(body.get("sentence_pause_ms"), cfg.sentence_pause_ms))
     use_cache = body.get("cache", True) is not False
-    meta = {"X-Engine": plan.engine_id, "X-Voice": plan.voice.id, "X-Pronunciation-Version": plan.pron_version}
-
     fmt = _str(body, "format").lower()
     if fmt in ("", "pcm", "l16"):
         fmt = ""
@@ -813,6 +806,76 @@ async def tts(request: web.Request) -> web.StreamResponse:
 
     natural_speed = abs(speed - 1.0) < 0.01
     direct_opus = fmt == "opus" and natural_speed and pause_ms == 0
+    book_id = _str(body, "book")
+    variant = _str(body, "variant").lower()
+    seg_id = _str(body, "segment")
+
+    # Fast path for narrator-only playback (`variant: "base"`): serve pre-voiced `.base.opus` directly from
+    # `book.elvenbook` before touching SynthesisPlan or waiting on the local speech model.
+    if variant == "base" and use_cache and book_id:
+        requested_voice = _str(body, "voice")
+        base_voice = app[VOICES_KEY].get(requested_voice) if requested_voice else None
+        if base_voice is None:
+            base_voice = app[VOICES_KEY].default(cfg.default_voice)
+        if base_voice is not None:
+            from .bookfile import decode_opus, stored_base_opus
+            from .narrator_voice import base_content_hash
+
+            entries = pronunciations_for(app, book_id)
+            extra = _extra_entries(body)
+            if extra:
+                keys = {e.key() for e in extra}
+                entries = [e for e in entries if e.key() not in keys] + extra
+            language = _str(body, "language") or None
+            content = base_content_hash(text, entries, base_voice.fingerprint, language)
+            got_base = await asyncio.to_thread(
+                stored_base_opus, app, book_id,
+                segment=seg_id or None, voice_id=base_voice.id, content=content,
+            )
+            if got_base is not None:
+                rate, _, opus_bytes, stored_engine = got_base
+                base_meta = {
+                    "X-Engine": stored_engine or cfg.default_engine,
+                    "X-Voice": base_voice.id,
+                    "X-Pronunciation-Version": entries_version(entries),
+                }
+                if direct_opus:
+                    return web.Response(
+                        body=opus_bytes,
+                        headers={
+                            "Content-Type": OPUS_CONTENT_TYPE,
+                            "Cache-Control": "no-store",
+                            "X-Sample-Rate": str(rate),
+                            "X-Encoding": "opus",
+                            **base_meta,
+                            "X-Cache": "file",
+                        },
+                    )
+                try:
+                    pcm = await asyncio.to_thread(decode_opus, opus_bytes, rate)
+                except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                    logger.warning("%s: could not decode stored base clip: %s", book_id, exc)
+                else:
+                    pcm = time_stretch(pcm, rate, speed) + bytes(int(rate * pause_ms / 1000) * 2)
+                    headers = {**base_meta, "X-Cache": "file"}
+                    if fmt and pcm:
+                        try:
+                            data, content_type = await encode_audio(pcm, rate, fmt)
+                            return web.Response(
+                                body=data,
+                                headers={"Content-Type": content_type, "Cache-Control": "no-store",
+                                         "X-Sample-Rate": str(rate), "X-Encoding": fmt, **headers},
+                            )
+                        except EncodeError as exc:
+                            logger.warning("sending PCM: %s", exc)
+                    return web.Response(body=pcm, headers=_audio_headers(rate, **headers))
+
+    try:
+        plan = SynthesisPlan(app, body, text)
+    except EngineError as exc:
+        return _json_error(exc.status, exc.detail)
+
+    meta = {"X-Engine": plan.engine_id, "X-Voice": plan.voice.id, "X-Pronunciation-Version": plan.pron_version}
 
     def opus_response(data: bytes, rate: int, cache_state: str, content_type: str = OPUS_CONTENT_TYPE) -> web.Response:
         return web.Response(
@@ -838,8 +901,6 @@ async def tts(request: web.Request) -> web.StreamResponse:
             except EncodeError as exc:
                 logger.warning("sending PCM: %s", exc)
         return web.Response(body=pcm, headers=_audio_headers(rate, **headers))
-
-    book_id = _str(body, "book")
 
     def finish(pcm: bytes, rate: int) -> bytes:
         """A whole clip as it is kept and served: no dead air, and at the common loudness."""

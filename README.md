@@ -354,6 +354,8 @@ in `server\data\config.json` (git-ignored, contains the token):
 |---|---|---|
 | `models_dir` | `models` (repo root) | Engine venvs, model weights, compile caches, LLM files. |
 | `default_engine` / `default_voice` | `voxcpm` / first voice | The site's speech model (Settings page) / the default narrator voice (follows what the admin picks with the reader's person button). |
+| `narrator_voice_male` / `narrator_voice_female` | `""` | Optional narrator voice IDs used for automatic narrator-only pre-voicing by protagonist gender (when empty, auto-matches narrator voices named *The Storyteller* / *Narrator Myne*). |
+| `tts_remote_url` / `tts_remote_model` | `""` / `omnivoice` | OpenAI-compatible `/v1/audio/speech` endpoint used to pre-voice narrator-only reads (`.base.opus`) after book analysis; when empty, reuses `llm_remote_url`. |
 | `extra_urls` | `[]` | More addresses for the links and QR codes on the Users page, e.g. `["http://10.8.0.2:3950"]` for the PC on your VPN. |
 | `local_admin` | `true` | A browser on this PC itself (loopback, no reverse-proxy headers) opens as the admin without a token, gets the links page (`/`) and may add books by path. Turn it off when a tunnel or reverse proxy on the same machine forwards visitors on loopback. |
 | `preload` | `true` | Load the default engine at start-up. |
@@ -683,7 +685,11 @@ with `scripts\add_scene_breaks.py --narration`.
   across books and devices for the admin, or per browser across books for other users; ✓ marks the
   current one) and toggles **Characterization** (*Enabled* / *Disabled*: when disabled, character
   highlights, speaker chips and cast colours turn grey and the whole book is read in the selected
-  narrator voice only, kept per browser), and **⛶ Reading mode** (or the F key) goes full screen
+  narrator voice only, kept per browser). Analysed books automatically select a narrator voice matching
+  the protagonist's gender and pre-voice a complete narrator-only read (`.base.opus`) in the background
+  after analysis; if generating a characterized passage takes over 30 seconds, the reader automatically
+  disables Characterization, shows a dismissible notice, and falls back immediately to the stored
+  narrator-only audio. **⛶ Reading mode** (or the F key) goes full screen
   with just the text and these buttons, which then fade when you don't move; there its corners turn
   inward to leave (Esc, or leaving full screen, also ends it). An error while playing shows just above them.
 * **Screen on while reading aloud:** the sun at the top right, on unless you turn it off (kept per

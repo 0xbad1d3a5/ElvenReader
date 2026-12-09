@@ -88,8 +88,14 @@
   }
   .seriessel { max-width:18em; font-size:12.5px; padding:2px 4px; } dialog .seriessel { max-width:none; width:100%; }
   .selbtn { position:fixed; z-index:30; font-size:12.5px; box-shadow:0 2px 8px #0003; }
-  .updatebar { position:fixed; top:10px; left:50%; transform:translateX(-50%); z-index:60; background:var(--accent); color:#fff;
-    border:0; border-radius:20px; padding:8px 16px; box-shadow:0 4px 16px #0005; max-width:92vw; }
+  .toaststack { position:fixed; top:10px; left:50%; transform:translateX(-50%); z-index:60;
+    display:flex; flex-direction:column; align-items:center; gap:8px; max-width:92vw; pointer-events:none; }
+  .updatebar, .toastbar { pointer-events:auto; background:var(--accent); color:#fff; border:0; border-radius:20px;
+    padding:8px 16px; box-shadow:0 4px 16px #0005; max-width:100%; font-size:14px; line-height:1.35; }
+  .toastbar { display:inline-flex; align-items:center; gap:10px; padding:8px 10px 8px 16px; }
+  .toastbar .tclose { flex:none; width:24px; height:24px; padding:0; border:0; border-radius:50%;
+    background:rgba(255,255,255,.18); color:#fff; display:inline-flex; align-items:center; justify-content:center; cursor:pointer; }
+  .toastbar .tclose:hover { background:rgba(255,255,255,.32); border-color:transparent; }
   dialog.prondlg { width:min(520px, 94vw); min-width:0; max-width:94vw; padding:16px 18px; }
   .pron .phead { display:flex; align-items:center; } .pron .phead h3 { margin:0; flex:1; }
   .pron .phead .iconbtn { font-size:18px; padding:4px 8px; }
@@ -719,6 +725,11 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
 /* The site was updated while this page stayed open (a tablet keeps a tab's page for days): offer a reload, and
    reload by itself when you come back to the tab with nothing playing. */
 let updateShown = false;
+function toastStack() {
+  let el = $("#toaststack");
+  if (!el) { el = h("div", { id: "toaststack", class: "toaststack" }); document.body.append(el); }
+  return el;
+}
 function siteUpdated() {
   const playing = [...PLAYERS].some(a => !a.paused);
   if (!playing && document.visibilityState === "visible" && Date.now() - lastInteract > 2000 && resumedAt && Date.now() - resumedAt < 3000) {
@@ -726,7 +737,22 @@ function siteUpdated() {
   }
   if (updateShown) return;
   updateShown = true;
-  document.body.append(h("button", { class: "updatebar", onclick: () => location.reload() }, "ElvenReader was updated \u2014 tap to reload"));
+  toastStack().append(h("button", { class: "updatebar", onclick: () => location.reload() }, "ElvenReader was updated \u2014 tap to reload"));
+}
+const TOAST_CLOSE_SVG = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" ' +
+  'stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>';
+let charFallbackToast = null;
+function showCharFallbackToast() {
+  if (charFallbackToast && charFallbackToast.isConnected) return;
+  const closeBtn = h("button", { type: "button", class: "tclose", title: "Dismiss", "aria-label": "Dismiss",
+    onclick: () => hideCharFallbackToast() });
+  closeBtn.innerHTML = TOAST_CLOSE_SVG;
+  charFallbackToast = h("div", { class: "toastbar", role: "status" },
+    h("span", {}, "Voice characterizations unavailable \u2014 server likely busy, try again later"), closeBtn);
+  toastStack().append(charFallbackToast);
+}
+function hideCharFallbackToast() {
+  if (charFallbackToast) { charFallbackToast.remove(); charFallbackToast = null; }
 }
 let resumedAt = Date.now();
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") resumedAt = Date.now(); });
@@ -1506,7 +1532,8 @@ async function queueView() {
     (current ? " (it stops now and continues where it stopped when its turn comes)" : ""),
     onclick: () => post(`/api/queue/${b.id}/bottom`) }, "\u2913");
   function render(q) {
-    paint = coverSheet([...(q.current ? [q.current] : []), ...q.queued, ...q.casting], 120);
+    const nvQueued = q.narrator_queued || [];
+    paint = coverSheet([...(q.current ? [q.current] : []), ...q.queued, ...q.casting, ...nvQueued], 120);
     const el = $("#queue");
     const ids = q.queued.map(b => b.id);
     const move = (from, to) => { const o = ids.slice(); o.splice(to, 0, o.splice(from, 1)[0]); send(o); };
@@ -1544,10 +1571,15 @@ async function queueView() {
       return r;
     };
     const cur = q.current;
+    const isNarratorJob = cur && cur.kind === "narrator_voice";
     el.replaceChildren(...[
-      h("h3", {}, "Analysing now"),
+      h("h3", {}, "Running now"),
       cur ? h("div", { class: "qrow now" }, cover(cur),
-        h("div", { class: "qinfo" }, h("a", { href: `/books/${cur.id}`, class: "qtitle" }, cur.title),
+        h("div", { class: "qinfo" },
+          h("div", { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+            h("a", { href: `/books/${cur.id}`, class: "qtitle" }, cur.title),
+            h("span", { class: "small muted", style: { border: "1px solid var(--line)", borderRadius: "10px", padding: "0 7px" } },
+              cur.job_label || (isNarratorJob ? "Narrator-only audio" : "Text analysis"))),
           h("div", { class: "bar" }, h("div", { style: { width: Math.round((cur.progress || 0) * 100) + "%" } })),
           h("div", { class: "small muted" }, `${Math.round((cur.progress || 0) * 100)}% \u00b7 ${cur.detail || ""}`),
           cur.elapsed_s != null ? h("div", { class: "small muted", title: cur.last_failure || "" },
@@ -1555,9 +1587,9 @@ async function queueView() {
               ? `${cur.failed} failed request${cur.failed === 1 ? "" : "s"} (tried again; the last ${duration(cur.last_failure_ago_s)} ago` +
                 `${cur.last_failure ? ": " + cur.last_failure.slice(0, 120) : ""})`
               : "no failed requests")) : null),
-        q.queued.length ? h("span", { class: "qbtns" }, toBottom(cur, true)) : null)
+        !isNarratorJob && q.queued.length ? h("span", { class: "qbtns" }, toBottom(cur, true)) : null)
         : h("p", { class: "small muted" }, "Nothing."),
-      h("h3", {}, `Next up (${q.queued.length})`),
+      h("h3", {}, `Next up \u2014 text analysis (${q.queued.length})`),
       q.queued.length ? h("div", {}, ...q.queued.map(row)) : h("p", { class: "small muted" }, "Nothing is waiting. Add books from the library."),
       q.queued.length ? h("p", { class: "small muted" }, "\u25B6\uFE0E analyses a book now (the current one keeps its progress and goes next). " +
         "Drag a book, or use \u2912 \u2191 \u2193 \u2913, to change the order. " +
@@ -1565,7 +1597,18 @@ async function queueView() {
         "and analysis pauses while you design voices.") : null,
       q.casting.length ? h("h3", {}, `Voices still to create (${q.casting.length})`) : null,
       ...q.casting.map(b => h("div", { class: "qrow" }, cover(b), h("div", { class: "qinfo" },
-        h("a", { href: `/books/${b.id}`, class: "qtitle" }, b.title), h("div", { class: "small muted" }, b.detail || ""))))].filter(Boolean));
+        h("a", { href: `/books/${b.id}`, class: "qtitle" }, b.title), h("div", { class: "small muted" }, b.detail || "")))),
+      nvQueued.length ? h("h3", {}, `Narrator-only audio queue (${nvQueued.length})`) : null,
+      nvQueued.length ? h("p", { class: "small muted" }, "Runs automatically once text analysis finishes (yields if a new book is queued for analysis).") : null,
+      ...nvQueued.map((b, i) => h("div", { class: "qrow" },
+        h("span", { class: "qpos" }, String(i + 1)), cover(b),
+        h("div", { class: "qinfo" },
+          h("a", { href: `/books/${b.id}`, class: "qtitle" }, b.title),
+          h("div", { class: "small muted" }, [
+            b.series && b.series !== b.title ? b.series : null,
+            b.voice_name || b.voice || null,
+            b.voiced && b.segments ? `${b.voiced} / ${b.segments} passages done` : null,
+          ].filter(Boolean).join(" \u00b7 ")))))].filter(Boolean));
     refreshSoon();
   }
   function refreshSoon() { clearTimeout(timer); timer = setTimeout(refresh, 5000); }
@@ -2599,6 +2642,7 @@ async function bookView(id) {
   const st = {
     id, book: null, script: null, voices: [], engines: [], chapter: 0,
     narrator: savedNarrator,
+    bookNarrator: "",
     characterization: localStorage.getItem(CHAR_KEY) !== "0",
     units: [], playing: -1, audio: new Audio(), fetches: new Map(), session: null, pictures: {},
     tierHi: localStorage.getItem("tierHi") || "",
@@ -2616,6 +2660,7 @@ async function bookView(id) {
     app.replaceChildren(h("p", { style: { padding: "20px" } }, "Could not load this book: " + e.message, " ", h("a", { href: "/books" }, "Back")));
     return;
   }
+  st.bookNarrator = st.script.base_narrator_voice || "";
   const first = st.book.chapters.findIndex(c => c.quotes.length > 0);
   const fromHash = new URLSearchParams(location.hash.slice(1)).get("c");
   // A chapter in the address (a link to it) wins; otherwise the book opens where this profile left it.
@@ -2867,7 +2912,7 @@ async function bookView(id) {
     });
     const list = nonNull(groups);
     // The book's narrator first (third-person narration, and the passages no character narrates): same voice as the 👤 button.
-    const voice = st.narrator || st.defaultVoice;
+    const voice = activeNarrator();
     const narratorRow = !q || "narrator".includes(q) ? h("div", { class: "char narrator-row", title: "The narrator's voice: click to change",
         onclick: (e) => narratorMenu(e.currentTarget) },
       h("span", { class: "sw", style: { background: "var(--muted)" } }),
@@ -2904,20 +2949,24 @@ async function bookView(id) {
     ]);
   }
 
-  // The narrator's voice (server default for the admin; browser-wide for other users): the 👤 button's menu.
+  // The narrator's voice (per-book MC-matched default when analysed, overridable via the 👤 menu).
   const narratorVoices = () => st.voices.filter(v => v.source !== "character");
+  const activeNarrator = () => st.narrator || st.bookNarrator || st.defaultVoice;
   function renderCharacterization() {
     app.classList.toggle("no-char", !st.characterization);
   }
   function renderSelectors() {
     const narrators = narratorVoices();
-    // A browser-saved narrator that no longer exists (deleted) falls back to the server default.
+    // A saved narrator that no longer exists (deleted) falls back to the book/server default.
     if (narrators.length && st.narrator && !narrators.some(v => v.id === st.narrator)) {
       st.narrator = "";
       localStorage.removeItem("narrator");
       localStorage.removeItem("narrator:" + st.id);
     }
-    const active = st.narrator || st.defaultVoice;
+    if (narrators.length && st.bookNarrator && !narrators.some(v => v.id === st.bookNarrator)) {
+      st.bookNarrator = "";
+    }
+    const active = activeNarrator();
     const b = $("#narratorBtn");
     if (b) b.title = (active ? "Narrator voice: " + voiceName(active) : "Narrator voice")
       + (st.characterization ? "" : " (characterization off)");
@@ -2927,7 +2976,7 @@ async function bookView(id) {
   // rendering the text again would stop playback).
   function renderVoiceNames() {
     document.querySelectorAll("#text .vname").forEach(e => { e.textContent = voiceName(e.dataset.voice); });
-    document.querySelectorAll("#text .nvoice").forEach(e => { e.textContent = voiceName(st.narrator || st.defaultVoice); });
+    document.querySelectorAll("#text .nvoice").forEach(e => { e.textContent = voiceName(activeNarrator()); });
   }
 
   /* A "Narrated by …" line's menu: who narrates from there to the next point-of-view heading or chapter (a
@@ -2957,20 +3006,21 @@ async function bookView(id) {
     ]);
   }
   function narratorMenu(anchor) {
-    const active = st.narrator || st.defaultVoice;
+    const active = activeNarrator();
     const pick = async (vid) => {
       if (!vid || vid === active) return;
       if (ME.owner) {
-        const prev = st.defaultVoice;
+        const prevDefault = st.defaultVoice, prevOverride = st.narrator;
         st.defaultVoice = vid;
-        st.narrator = "";
+        st.narrator = vid === st.bookNarrator ? "" : vid;
         localStorage.removeItem("narrator:" + st.id);
         localStorage.removeItem("narrator");
         renderSelectors(); renderCast(); renderVoiceNames();
         try {
           await api("PUT", "/api/settings", { default_voice: vid });
         } catch (e) {
-          st.defaultVoice = prev;
+          st.defaultVoice = prevDefault;
+          st.narrator = prevOverride;
           renderSelectors(); renderCast(); renderVoiceNames();
           alert(e.message);
           return;
@@ -2985,7 +3035,7 @@ async function bookView(id) {
     };
     const toggleCharacterization = () => {
       st.characterization = !st.characterization;
-      if (st.characterization) localStorage.removeItem(CHAR_KEY);
+      if (st.characterization) { localStorage.removeItem(CHAR_KEY); hideCharFallbackToast(); }
       else localStorage.setItem(CHAR_KEY, "0");
       renderCharacterization(); renderSelectors(); renderCast(); renderVoiceNames();
       flushAudio();
@@ -3082,6 +3132,7 @@ async function bookView(id) {
     const lines = st.script.lines, chars = charById();
     const p = h("p", { class: pi === 0 && st.book.chapters[ci].paragraphs[0] === st.book.chapters[ci].title ? "heading" : null, "data-pi": pi });
     const ps = pieces(ci, pi);
+    let narIdx = 0;
     ps.forEach((piece, k) => {
       if (piece.kind === "n") {
         const kids = []; let at = 0;
@@ -3099,8 +3150,8 @@ async function bookView(id) {
         if (/[\p{L}\p{N}]/u.test(piece.text)) {
           const idx = units.length;
           const narrator = chars[narratorAt(ci, pi)];
-          units.push({ text: piece.text.trim(), voice: narrator ? narrator.voice : null, delivery: null, el: span, ci, pi,
-            narration: true });
+          units.push({ segId: `c${ci}p${pi}n${narIdx++}`, text: piece.text.trim(), voice: narrator ? narrator.voice : null,
+            delivery: null, el: span, ci, pi, narration: true });
           span.title = "Click to play from here";
           span.addEventListener("click", () => { if (getSelection().isCollapsed) playFrom(idx); });  // not while selecting text
         }
@@ -3119,7 +3170,8 @@ async function bookView(id) {
       // Quotations given to the narrator (signs, titles) are read in the narration's voice.
       const nv = line && !c ? chars[narratorAt(ci, pi)] : null;
       // `say`: how a quotation spelled the way it sounds ("Whaaaaat?!") is read; must match bookfile.segments().
-      units.push({ text: (line && line.say) || piece.text, voice: c ? c.voice : nv ? nv.voice : null, delivery: line ? line.delivery : null,
+      units.push({ segId: piece.qid, text: (line && line.say) || piece.text, voice: c ? c.voice : nv ? nv.voice : null,
+        delivery: line ? line.delivery : null,
         guidance: line && line.guidance != null ? line.guidance : null,
         temperature: line && line.temperature != null ? line.temperature : null, el: span, ci, pi, qid: piece.qid });
       span.addEventListener("click", () => { if (getSelection().isCollapsed) playFrom(idx); });  // not while selecting text
@@ -3189,7 +3241,7 @@ async function bookView(id) {
           onclick: (e) => narrationMenu(e.currentTarget, pi, c) },
         c ? h("span", {}, "Narrated by ", h("b", { style: { color: color(c.id) } }, c.name),
           c.voice ? h("span", {}, " (", h("span", { class: "vname", "data-voice": c.voice }, voiceName(c.voice)), ")") : " (no voice yet)")
-          : h("span", {}, "Narrated in the book's narrator voice (", h("span", { class: "nvoice" }, voiceName(st.narrator || st.defaultVoice)), ")"),
+          : h("span", {}, "Narrated in the book's narrator voice (", h("span", { class: "nvoice" }, voiceName(activeNarrator())), ")"),
         fixed ? h("i", {}, " \u00b7 set by you") : null);
     };
     const pics = (paths) => (paths || []).map(picture);
@@ -3254,12 +3306,15 @@ async function bookView(id) {
     if (st.language) req.language = st.language;
     if (TTS_FORMAT) req.format = TTS_FORMAT;
     if (st.characterization) {
-      if (u.voice || st.narrator) req.voice = u.voice || st.narrator;
+      const voice = u.voice || activeNarrator();
+      if (voice) req.voice = voice;
       if (u.delivery) req.delivery = u.delivery;
       if (u.guidance != null) req.guidance = u.guidance;
       if (u.temperature != null) req.temperature = u.temperature;
     } else {
-      const narratorVoice = st.narrator || st.defaultVoice;
+      req.variant = "base";
+      if (u.segId) req.segment = u.segId;
+      const narratorVoice = activeNarrator();
       if (narratorVoice) req.voice = narratorVoice;
     }
     return req;
@@ -3358,6 +3413,7 @@ async function bookView(id) {
     authBlobUrl(`/api/books/${id}/cover?w=512`).then(u => { st.coverUrl = u; }).catch(() => {});
   }
 
+  const CHAR_FALLBACK_MS = 30000;
   async function playFrom(i) {
     stopPlayback();
     const session = (st.session = Symbol("play"));
@@ -3381,7 +3437,36 @@ async function bookView(id) {
         const current = fetchUnit(k, k);
         for (let j = 1; j <= AHEAD; j++) fetchUnit(k + j, k);  // made on the PC after this one (and others' next ones)
         warmNextChapter(k);
-        url = await current;
+        if (st.characterization) {
+          const timedOut = Symbol("timeout");
+          const stopped = Symbol("stopped");
+          let cancelWait = null;
+          const waitPromise = new Promise(res => {
+            const timer = setTimeout(() => res(timedOut), CHAR_FALLBACK_MS);
+            cancelWait = (val = stopped) => { clearTimeout(timer); if (st.cancelWait === cancelWait) st.cancelWait = null; res(val); };
+            st.cancelWait = cancelWait;
+          });
+          let result;
+          try {
+            result = await Promise.race([current, waitPromise]);
+          } finally {
+            if (cancelWait) cancelWait();
+          }
+          if (st.session !== session || result === stopped) return;
+          if (result === timedOut) {
+            st.characterization = false;
+            localStorage.setItem(CHAR_KEY, "0");
+            if (st.bookNarrator) st.narrator = "";
+            flushAudio();
+            renderCharacterization(); renderSelectors(); renderCast(); renderVoiceNames();
+            showCharFallbackToast();
+            k--;
+            continue;
+          }
+          url = result;
+        } else {
+          url = await current;
+        }
       } catch (e) {
         if (st.session !== session) return;  // stopped or moved elsewhere meanwhile
         if (e.name === "AbortError") { k--; continue; }  // its audio was dropped (e.g. new narrator): fetch again
@@ -3413,6 +3498,7 @@ async function bookView(id) {
 
   function stopPlayback() {
     st.session = null;
+    if (st.cancelWait) st.cancelWait();
     if (st.cancelPause) st.cancelPause();
     st.audio.pause();
     if (!st.continuing && keepAliveAudio) keepAliveAudio.pause();
@@ -3432,6 +3518,7 @@ async function bookView(id) {
 
   async function reloadScript() {
     st.script = await get(`/api/books/${st.id}/script`);
+    st.bookNarrator = st.script.base_narrator_voice || "";
     renderAll();
   }
 
@@ -3551,7 +3638,7 @@ async function bookView(id) {
       const at = /^c(\d+)p(\d+)/.exec(qid), narrating = !sp && at ? chars[narratorAt(+at[1], +at[2])] : null;
       const c = sp ? chars[sp] : narrating && narrating.voice ? narrating : null;
       if (sp && !c) { voiceRow.replaceChildren(h("span", { class: "muted" }, "A new character: they get a voice once saved.")); return; }
-      const vid = c ? c.voice : (st.narrator || st.defaultVoice);
+      const vid = c ? c.voice : activeNarrator();
       if (!vid) {
         voiceRow.replaceChildren(h("span", { class: "muted" }, "No voice yet"), c && !ro ? h("button", { type: "button",
           onclick: () => openCharacter(c.id) }, "Character\u2026") : null);
@@ -3687,7 +3774,8 @@ async function bookView(id) {
     setTimeout(async () => {
       const before = Object.keys(st.script.lines).length;
       st.script = await get(`/api/books/${st.id}/script`);
-      renderStatus(); renderCast();
+      st.bookNarrator = st.script.base_narrator_voice || "";
+      renderStatus(); renderCast(); renderSelectors();
       if (Object.keys(st.script.lines).length !== before && !st.session && !$("#dlg").open) renderText();
       if (!BUSY.includes(st.script.status)) { st.voices = (await get("/api/voices?all=1")).voices; renderAll(); }
       follow();

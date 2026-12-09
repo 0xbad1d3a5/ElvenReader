@@ -1,0 +1,520 @@
+"""Automatic narrator-only voice selection (by MC gender) and remote pre-voicing (OmniVoice).
+
+Every analysed book gets a deterministic `base_narrator` choice based on its protagonist's gender
+(male -> The Storyteller, female -> Narrator Myne, unknown -> site default_voice). Between LLM
+analyses, finished books are pre-voiced end-to-end in that single narrator voice via an
+OpenAI-compatible `/v1/audio/speech` endpoint (e.g. OmniVoice behind llama-swap-queue) and stored as
+64 kbit/s mono `.base.opus` clips inside `book.elvenbook`.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import io
+import json
+import logging
+import subprocess
+import time
+import wave
+from typing import Callable
+
+import aiohttp
+import numpy as np
+from aiohttp import ClientError, web
+
+from .audio import OPUS_BITRATE, normalize, pcm_duration_s, tighten
+from .cache import cache_key
+from .config import ServerConfig
+from .pronunciation import apply as apply_pronunciations
+from .sounds import render as render_sounds
+from .text import MAX_CHUNK_CHARS, MAX_TEXT_CHARS, clean_text, is_speakable, split_for_synthesis
+
+logger = logging.getLogger("elvenreader.narrator")
+
+MALE_VOICE_NAME = "the storyteller"
+FEMALE_VOICE_NAME = "narrator myne"
+REMOTE_TTS_TIMEOUT = aiohttp.ClientTimeout(total=1800, sock_connect=30)
+REMOTE_RETRY_FIRST_S = 5.0
+REMOTE_RETRY_MAX_S = 120.0
+BATCH_SIZE = 100
+
+
+def _json_bytes(obj) -> bytes:
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def _normalize_gender(value: object) -> str | None:
+    s = str(value or "").strip().lower()
+    if not s or s == "unknown":
+        return None
+    if s.startswith("m"):
+        return "male"
+    if s.startswith("f"):
+        return "female"
+    return None
+
+
+def _character_gender(char: dict | None) -> str | None:
+    if not isinstance(char, dict):
+        return None
+    prof = char.get("profile")
+    if isinstance(prof, dict):
+        g = _normalize_gender(prof.get("gender"))
+        if g:
+            return g
+    return _normalize_gender(char.get("gender"))
+
+
+def _resolve_gender_voice(gender: str | None, voices, cfg: ServerConfig) -> str:
+    if gender == "male":
+        if cfg.narrator_voice_male and voices.get(cfg.narrator_voice_male) is not None:
+            return cfg.narrator_voice_male
+        for v in voices.list():
+            if v.source != "character" and v.name.strip().casefold() == MALE_VOICE_NAME:
+                return v.id
+    elif gender == "female":
+        if cfg.narrator_voice_female and voices.get(cfg.narrator_voice_female) is not None:
+            return cfg.narrator_voice_female
+        for v in voices.list():
+            if v.source != "character" and v.name.strip().casefold() == FEMALE_VOICE_NAME:
+                return v.id
+    default = voices.default(cfg.default_voice)
+    return default.id if default is not None else ""
+
+
+def _narration_weights(narration: list, book: dict | None) -> tuple[list[tuple[str, int, int]], int]:
+    """Return ([(cid, weight, first_order)], total_paragraphs) for non-null narrating character IDs, sorted by weight desc."""
+    if not narration:
+        return [], 0
+    chapters = (book or {}).get("chapters") or []
+    weights: dict[str, int] = {}
+    first: dict[str, int] = {}
+    total_paras = 0
+    if chapters:
+        # Compute exact paragraph span per narration run across the book.
+        ch_lens = [len(ch.get("paragraphs") or []) for ch in chapters]
+        offsets: list[int] = []
+        acc = 0
+        for n in ch_lens:
+            offsets.append(acc)
+            acc += n
+        total_paras = acc
+        runs = sorted(narration, key=lambda r: (r[0], r[1]))
+        for idx, run in enumerate(runs):
+            ci, pi, cid = run[0], run[1], run[2]
+            if not cid or ci >= len(offsets):
+                continue
+            start = offsets[ci] + min(pi, ch_lens[ci])
+            if idx + 1 < len(runs) and runs[idx + 1][0] < len(offsets):
+                nci, npi = runs[idx + 1][0], runs[idx + 1][1]
+                end = offsets[nci] + min(npi, ch_lens[nci])
+            else:
+                end = total_paras
+            span = max(1, end - start)
+            weights[cid] = weights.get(cid, 0) + span
+            first.setdefault(cid, idx)
+    else:
+        for idx, run in enumerate(narration):
+            cid = run[2] if len(run) >= 3 else None
+            if not cid:
+                continue
+            weights[cid] = weights.get(cid, 0) + 1
+            first.setdefault(cid, idx)
+    return sorted(((cid, w, first[cid]) for cid, w in weights.items()), key=lambda t: (-t[1], t[2])), total_paras
+
+
+def _earliest_appearances(lines: dict, book: dict | None) -> dict[str, int]:
+    """Map character ID -> earliest quotation appearance index."""
+    order: dict[str, int] = {}
+    if book and book.get("chapters"):
+        idx = 0
+        for ch in book["chapters"]:
+            for q in ch.get("quotes") or []:
+                qid = q[0]
+                sp = (lines.get(qid) or {}).get("speaker")
+                if sp and sp not in order:
+                    order[sp] = idx
+                idx += 1
+    else:
+        for idx, line in enumerate(lines.values()):
+            sp = line.get("speaker")
+            if sp and sp not in order:
+                order[sp] = idx
+    return order
+
+
+def choose_base_narrator(script: dict, voices, cfg: ServerConfig, book: dict | None = None) -> dict:
+    """Deterministically choose the book's narrator-only voice from the MC's gender.
+
+    1. Dominant first-person narrator from `script["narration"]` (or `script["narrator"]`), if gendered.
+    2. Otherwise, main characters (`role == "main"` first) by highest line count (tie-break: earliest appearance).
+    3. Map male -> Storyteller, female -> Narrator Myne, unknown -> site default_voice.
+    """
+    from .dramatize import ScriptStore, find_character
+
+    chars = script.get("characters") or {}
+    mc_cid: str | None = None
+    gender: str | None = None
+
+    # 1. Dominant first-person narrator (must cover >= 20% of paragraphs when book length is known, so a
+    # short author afterword in a third-person novel doesn't override the main protagonist).
+    nar_weights, total_paras = _narration_weights(script.get("narration") or [], book)
+    for cid, weight, _ in nar_weights:
+        if total_paras >= 50 and weight < total_paras * 0.2:
+            continue
+        g = _character_gender(chars.get(cid))
+        if g:
+            mc_cid, gender = cid, g
+            break
+
+    if gender is None and script.get("narration") and isinstance(script.get("narrator"), str) and script["narrator"].strip():
+        narr_name = script["narrator"].strip()
+        author = str((book or {}).get("author") or "").strip().casefold()
+        if not author or narr_name.casefold() != author:
+            cid = find_character(script, narr_name)
+            if cid:
+                g = _character_gender(chars.get(cid))
+                if g:
+                    mc_cid, gender = cid, g
+
+    # 2. Main character fallback (third-person narration or ungendered narrator)
+    if gender is None and chars:
+        public = ScriptStore.public(script)
+        lines = public.get("lines") or {}
+        counts: dict[str, int] = {}
+        for line in lines.values():
+            sp = line.get("speaker")
+            if sp:
+                counts[sp] = counts.get(sp, 0) + 1
+        earliest = _earliest_appearances(lines, book)
+        fallback_order = {cid: i for i, cid in enumerate(chars)}
+        ranked = sorted(
+            chars.items(),
+            key=lambda kv: (
+                0 if kv[1].get("role") == "main" else 1,
+                -counts.get(kv[0], 0),
+                earliest.get(kv[0], 10**9 + fallback_order[kv[0]]),
+            ),
+        )
+        for cid, c in ranked:
+            g = _character_gender(c)
+            if g:
+                mc_cid, gender = cid, g
+                break
+
+    voice_id = _resolve_gender_voice(gender, voices, cfg)
+    return {"voice": voice_id, "gender": gender or "unknown", "mc": mc_cid}
+
+
+def ensure_base_narrator(app: web.Application, book_id: str, *, save: bool = True) -> dict:
+    """Compute and (if missing or referencing a deleted voice) save `script['base_narrator']`."""
+    from .app import CONFIG_KEY, VOICES_KEY
+    from .dramatize import DRAMA_STORE_KEY
+
+    store = app[DRAMA_STORE_KEY]
+    voices = app[VOICES_KEY]
+    cfg = app[CONFIG_KEY]
+    book = store.book(book_id)
+    script = store.script(book_id)
+    existing = script.get("base_narrator")
+    if (
+        isinstance(existing, dict)
+        and existing.get("gender") in ("male", "female")
+        and existing.get("voice")
+        and voices.get(existing["voice"]) is not None
+    ):
+        return existing
+    chosen = choose_base_narrator(script, voices, cfg, book)
+    if save and chosen.get("voice") and existing != chosen:
+        script["base_narrator"] = chosen
+        store.save_script(book_id, script)
+    return chosen
+
+
+def base_final_text(raw_text: str, entries: list) -> str:
+    """Engine-independent spoken text for base narrator clips (cleaned, sound marks flattened, respellings applied)."""
+    text = render_sounds(clean_text(raw_text), None)
+    return apply_pronunciations(text, entries, None)
+
+
+def base_content_hash(raw_text: str, entries: list, voice_fingerprint: str, language: str | None) -> str:
+    """Engine-independent content hash matching base narrator clips across OmniVoice and VoxCPM2."""
+    final = base_final_text(raw_text, entries)
+    return hashlib.sha256(_json_bytes([final, voice_fingerprint, None, language])).hexdigest()[:16]
+
+
+def remote_tts_url(cfg: ServerConfig) -> str:
+    url = (cfg.tts_remote_url or "").strip()
+    if not url:
+        url = (cfg.llm_remote_url or "").strip()
+    return url.rstrip("/")
+
+
+def parse_wav_pcm16(data: bytes) -> tuple[int, bytes]:
+    """Extract (sample_rate, mono PCM16LE bytes) from a WAV payload."""
+    with wave.open(io.BytesIO(data), "rb") as w:
+        rate = w.getframerate()
+        channels = w.getnchannels()
+        width = w.getsampwidth()
+        frames = w.readframes(w.getnframes())
+    if rate <= 0 or not frames:
+        raise ValueError("Empty or invalid WAV response")
+    if width != 2:
+        raise ValueError(f"Unsupported WAV sample width: {width}")
+    if channels == 1:
+        return rate, frames
+    arr = np.frombuffer(frames, dtype="<i2").reshape(-1, channels).mean(axis=1)
+    return rate, np.clip(np.round(arr), -32768, 32767).astype("<i2").tobytes()
+
+
+async def synthesize_remote_piece(
+    session: aiohttp.ClientSession,
+    url: str,
+    model: str,
+    owner: str,
+    text: str,
+    ref_audio_b64: str,
+    ref_text: str | None,
+    language: str | None,
+    *,
+    on_failure: Callable[[str], None] | None = None,
+) -> tuple[int, bytes]:
+    """Call POST <url>/audio/speech with infinite retry/backoff on transient errors or queue waits."""
+    body: dict = {
+        "model": model,
+        "input": text,
+        "response_format": "wav",
+        "ref_audio": ref_audio_b64,
+    }
+    if ref_text:
+        body["ref_text"] = ref_text
+    if language:
+        body["language"] = language
+    headers = {"X-Queue-Owner": owner} if owner else None
+    waits = 0
+
+    async def backoff(why: str) -> None:
+        nonlocal waits
+        delay = min(REMOTE_RETRY_MAX_S, REMOTE_RETRY_FIRST_S * 2 ** waits)
+        waits += 1
+        if on_failure:
+            on_failure(why)
+        logger.warning("%s; retrying in %.0f s", why, delay)
+        await asyncio.sleep(delay)
+
+    while True:
+        try:
+            async with session.post(f"{url}/audio/speech", json=body, headers=headers,
+                                    timeout=REMOTE_TTS_TIMEOUT) as r:
+                status = r.status
+                raw = await r.read()
+        except (asyncio.TimeoutError, OSError, ClientError) as exc:
+            await backoff(f"Remote TTS unreachable ({url}): {exc or type(exc).__name__}")
+            continue
+        if status == 429:
+            await backoff("Remote TTS at request limit (HTTP 429)")
+            continue
+        if status in (500, 502, 503, 504):
+            await backoff(f"Remote TTS HTTP {status}: {raw[:200].decode('utf-8', 'replace')}")
+            continue
+        if 400 <= status < 500:
+            raise RuntimeError(f"Remote TTS HTTP {status}: {raw[:300].decode('utf-8', 'replace')}")
+        try:
+            return parse_wav_pcm16(raw)
+        except (wave.Error, ValueError, EOFError) as exc:
+            await backoff(f"Remote TTS returned unreadable WAV (HTTP {status}): {exc}")
+
+
+async def synthesize_remote_opus(
+    session: aiohttp.ClientSession,
+    cfg: ServerConfig,
+    url: str,
+    model: str,
+    ref_audio_b64: str,
+    ref_text: str | None,
+    final_text: str,
+    language: str | None,
+    *,
+    on_failure: Callable[[str], None] | None = None,
+) -> tuple[int, float, bytes]:
+    """Synthesize a segment via remote OmniVoice, apply tighten/normalize, and single-encode 64k mono Opus."""
+    from .bookfile import encode_opus
+
+    pieces = split_for_synthesis(final_text, MAX_CHUNK_CHARS)
+    rate = 24000
+    pcm_parts: list[bytes] = []
+    for piece in pieces:
+        rate, part = await synthesize_remote_piece(
+            session, url, model, cfg.llm_remote_owner, piece, ref_audio_b64, ref_text, language,
+            on_failure=on_failure,
+        )
+        pcm_parts.append(part)
+    pcm = b"".join(pcm_parts)
+    if cfg.trim_silence and pcm:
+        pcm = tighten(pcm, rate)
+    if cfg.level_speech and pcm:
+        pcm = normalize(pcm, rate, None)
+    if not pcm:
+        return rate, 0.0, b""
+    opus_bytes = await asyncio.to_thread(encode_opus, pcm, rate)
+    return rate, pcm_duration_s(pcm, rate), opus_bytes
+
+
+async def voice_book_narrator(
+    app: web.Application,
+    session: aiohttp.ClientSession,
+    book_id: str,
+    *,
+    should_yield: Callable[[], bool] | None = None,
+    on_progress: Callable[[int, int], None] | None = None,
+    on_failure: Callable[[str], None] | None = None,
+    batch_size: int = BATCH_SIZE,
+) -> dict:
+    """Pre-voice all missing speakable segments of `book_id` in its MC-matched base narrator voice via remote TTS.
+
+    Resumable: skips segments that already have a valid 64k `:base` clip for `(voice, content)` in `book.elvenbook`.
+    Commits every `batch_size` clips (and before yielding) so progress is durable and immediately playable.
+    """
+    from . import bookfile
+    from .app import CONFIG_KEY, VOICES_KEY, pronunciations_for
+    from .dramatize import DRAMA_STORE_KEY, ScriptStore
+    from .zipappend import AppendZip
+
+    cfg = app[CONFIG_KEY]
+    url = remote_tts_url(cfg)
+    model = (cfg.tts_remote_model or "omnivoice").strip() or "omnivoice"
+    if not url:
+        return {"skipped": "no remote TTS URL configured"}
+
+    store = app[DRAMA_STORE_KEY]
+    book = store.book(book_id)
+    if book is None:
+        return {"error": "no such book"}
+
+    async with store.lock(book_id):
+        base_info = ensure_base_narrator(app, book_id, save=True)
+        script = store.script(book_id)
+
+    voice_id = base_info.get("voice") or ""
+    voice = app[VOICES_KEY].get(voice_id) if voice_id else None
+    if voice is None or voice.wav_path is None or not voice.wav_path.exists():
+        return {"error": f"base narrator voice {voice_id!r} not available"}
+
+    public = ScriptStore.public(script)
+    segs = bookfile.segments(book, public)
+    entries = pronunciations_for(app, book_id)
+    language = bookfile.LANGS.get((book.get("language") or "en")[:2].lower())
+
+    # Ensure book.elvenbook exists with current metadata before reading audio/index.json.
+    eb_path = bookfile.file_path(app, book_id)
+    if not eb_path.exists():
+        await asyncio.to_thread(bookfile.sync, app, book_id, 0)
+
+    def _read_index() -> tuple[dict, set[str]]:
+        if not eb_path.exists():
+            return {}, set()
+        z = AppendZip.open(eb_path)
+        idx = json.loads(z.read("audio/index.json")) if "audio/index.json" in z else {}
+        return idx, set(z.names())
+
+    index, names = await asyncio.to_thread(_read_index)
+    speakable: list[tuple[dict, str, str]] = []  # (seg, final_text, content_hash)
+    missing: list[tuple[dict, str, str]] = []
+    for seg in segs:
+        cleaned = clean_text(seg["text"])
+        if not is_speakable(cleaned) or len(cleaned) > MAX_TEXT_CHARS:
+            continue
+        final = base_final_text(seg["text"], entries)
+        if not is_speakable(final):
+            continue
+        content = hashlib.sha256(_json_bytes([final, voice.fingerprint, None, language])).hexdigest()[:16]
+        speakable.append((seg, final, content))
+        slot = index.get(f"{seg['id']}{bookfile.BASE_SUFFIX}")
+        if (
+            slot is not None
+            and slot.get("entry") in names
+            and slot.get("voice") == voice.id
+            and slot.get("content") == content
+            and slot.get("bitrate") == OPUS_BITRATE
+        ):
+            continue
+        missing.append((seg, final, content))
+
+    total = len(speakable)
+    done = total - len(missing)
+    if on_progress:
+        on_progress(done, total)
+
+    async def _save_state(complete: bool) -> None:
+        async with store.lock(book_id):
+            s = store.script(book_id)
+            s["base_narrator"] = base_info
+            s["narrator_voiced"] = {
+                "voice": voice.id,
+                "engine": model,
+                "segments": total,
+                "voiced": done,
+                "complete": complete,
+                "updated": round(time.time()),
+            }
+            store.save_script(book_id, s)
+
+    if not missing:
+        await _save_state(True)
+        return {"voiced": done, "segments": total, "added": 0, "complete": True, "yielded": False}
+
+    ref_audio_b64 = base64.b64encode(voice.wav_path.read_bytes()).decode("ascii")
+    pending: list[dict] = []
+    added = 0
+    yielded = False
+
+    async def _flush() -> None:
+        nonlocal pending
+        if not pending:
+            return
+        batch = pending
+        pending = []
+        await asyncio.to_thread(bookfile.store_base_clips, app, book_id, batch, voice, model)
+        await _save_state(done >= total)
+
+    for seg, final, content in missing:
+        if should_yield and should_yield():
+            yielded = True
+            break
+        try:
+            rate, duration_s, opus_bytes = await synthesize_remote_opus(
+                session, cfg, url, model, ref_audio_b64, voice.ref_text, final, language,
+                on_failure=on_failure,
+            )
+        except (RuntimeError, subprocess.SubprocessError) as exc:
+            logger.warning("%s/%s: skipping base narrator clip (%s)", book_id, seg["id"], exc)
+            continue
+        if not opus_bytes:
+            done += 1
+            if on_progress:
+                on_progress(done, total)
+            continue
+        key = cache_key(
+            engine=model, voice=voice.fingerprint, language=language,
+            delivery=None, seed=voice.seed, text=final, trim=cfg.trim_silence, v=3,
+        )
+        pending.append({
+            "seg": seg,
+            "rate": rate,
+            "duration": duration_s,
+            "data": opus_bytes,
+            "key": key,
+            "content": content,
+        })
+        done += 1
+        added += 1
+        if on_progress:
+            on_progress(done, total)
+        if len(pending) >= batch_size:
+            await _flush()
+
+    await _flush()
+    complete = not yielded and done >= total
+    await _save_state(complete)
+    return {"voiced": done, "segments": total, "added": added, "complete": complete, "yielded": yielded}
