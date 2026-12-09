@@ -1446,8 +1446,13 @@ async function libraryView() {
   const carouselPos = new Map();  // each series row's scroll position, kept across refreshes
   // Loaded when the page opens (and after adding or analysing a book here); reload the page for newer progress.
   async function refresh() {
-    const { books } = await get("/api/books");
-    waitingCount = books.filter(b => b.status === "queued" || b.status === "running").length;
+    const [{ books }, q] = await Promise.all([
+      get("/api/books"),
+      ME.owner ? get("/api/queue").catch(() => null) : Promise.resolve(null),
+    ]);
+    waitingCount = q
+      ? (q.current ? 1 : 0) + (q.queued || []).length + (q.casting || []).length + (q.narrator_queued || []).length
+      : books.filter(b => b.status === "queued" || b.status === "running").length;
     if ($("#queueLink")) $("#queueLink").textContent = waitingCount ? `Queue (${waitingCount})` : "Queue";
     const grid = $("#grid");
     if (ME.owner) {

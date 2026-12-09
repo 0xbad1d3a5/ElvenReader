@@ -257,17 +257,21 @@ def remote_tts_url(cfg: ServerConfig) -> str:
     return url.rstrip("/")
 
 
-def parse_wav_pcm16(data: bytes) -> tuple[int, bytes]:
+def parse_wav_pcm16(data: bytes, *, allow_empty: bool = False) -> tuple[int, bytes]:
     """Extract (sample_rate, mono PCM16LE bytes) from a WAV payload."""
     with wave.open(io.BytesIO(data), "rb") as w:
         rate = w.getframerate()
         channels = w.getnchannels()
         width = w.getsampwidth()
         frames = w.readframes(w.getnframes())
-    if rate <= 0 or not frames:
+    if rate <= 0 or channels <= 0:
         raise ValueError("Empty or invalid WAV response")
     if width != 2:
         raise ValueError(f"Unsupported WAV sample width: {width}")
+    if not frames:
+        if allow_empty:
+            return rate, b""
+        raise ValueError("Empty or invalid WAV response")
     if channels == 1:
         return rate, frames
     arr = np.frombuffer(frames, dtype="<i2").reshape(-1, channels).mean(axis=1)
@@ -327,7 +331,7 @@ async def synthesize_remote_piece(
         if 400 <= status < 500:
             raise RuntimeError(f"Remote TTS HTTP {status}: {raw[:300].decode('utf-8', 'replace')}")
         try:
-            return parse_wav_pcm16(raw)
+            return parse_wav_pcm16(raw, allow_empty=True)
         except (wave.Error, ValueError, EOFError) as exc:
             await backoff(f"Remote TTS returned unreadable WAV (HTTP {status}): {exc}")
 
@@ -411,10 +415,23 @@ async def synthesize_remote_batch(
                     out.append((default_sr, b""))
                     continue
                 wav_bytes = base64.b64decode(b64_wav)
-                out.append(parse_wav_pcm16(wav_bytes))
+                out.append(parse_wav_pcm16(wav_bytes, allow_empty=True))
             return out
         except (ValueError, wave.Error, EOFError) as exc:
             await backoff(f"Remote TTS batch returned unreadable WAV item: {exc}")
+
+
+EMPTY_CLIP_S = 0.1
+
+
+def _silent_opus_placeholder(rate: int) -> tuple[int, float, bytes]:
+    """Encode a brief silent 64k mono Opus clip when remote TTS produces 0 audio frames."""
+    from .bookfile import encode_opus
+
+    out_rate = rate if rate > 0 else 24000
+    samples = max(1, int(round(out_rate * EMPTY_CLIP_S)))
+    pcm = b"\x00\x00" * samples
+    return out_rate, pcm_duration_s(pcm, out_rate), encode_opus(pcm, out_rate)
 
 
 def _finish_and_encode_opus(cfg: ServerConfig, rate: int, pcm: bytes) -> tuple[int, float, bytes]:
@@ -621,11 +638,17 @@ async def voice_book_narrator(
 
         async def _one(seg_idx: int, rate: int, pcm: bytes) -> dict | None:
             seg, final, content = missing[seg_idx]
-            if not pcm:
-                return None
+            out_rate = rate if rate > 0 else 24000
             async with encode_sem:
                 try:
-                    out_rate, duration_s, opus_bytes = await asyncio.to_thread(_finish_and_encode_opus, cfg, rate, pcm)
+                    if pcm:
+                        out_rate, duration_s, opus_bytes = await asyncio.to_thread(_finish_and_encode_opus, cfg, out_rate, pcm)
+                    else:
+                        duration_s, opus_bytes = 0.0, b""
+                    if not opus_bytes:
+                        logger.warning("%s/%s: remote TTS produced empty audio for %r; storing %.0f ms silent placeholder",
+                                       book_id, seg["id"], final[:80], EMPTY_CLIP_S * 1000)
+                        out_rate, duration_s, opus_bytes = await asyncio.to_thread(_silent_opus_placeholder, out_rate)
                 except (RuntimeError, subprocess.SubprocessError) as exc:
                     logger.warning("%s/%s: failed to encode base narrator clip (%s)", book_id, seg["id"], exc)
                     return None
@@ -682,10 +705,13 @@ async def voice_book_narrator(
                 continue
 
             completed: list[tuple[int, int, bytes]] = []
-            for (seg_idx, _, is_last), (rate, pcm) in zip(pbatch, results):
+            for (seg_idx, piece_text, is_last), (rate, pcm) in zip(pbatch, results):
                 prev_rate, parts = accum.get(seg_idx, (rate, []))
                 if pcm:
                     parts.append(pcm)
+                else:
+                    logger.warning("%s/%s: remote TTS returned 0-frame WAV for piece %r",
+                                   book_id, missing[seg_idx][0]["id"], piece_text[:80])
                 if is_last:
                     accum.pop(seg_idx, None)
                     completed.append((seg_idx, rate or prev_rate, b"".join(parts)))
@@ -714,6 +740,10 @@ async def voice_book_narrator(
                     session, cfg, url, model, ref_audio_b64, voice.ref_text, final, language,
                     on_failure=on_failure,
                 )
+                if not opus_bytes:
+                    logger.warning("%s/%s: remote TTS produced empty audio for %r; storing %.0f ms silent placeholder",
+                                   book_id, seg["id"], final[:80], EMPTY_CLIP_S * 1000)
+                    rate, duration_s, opus_bytes = await asyncio.to_thread(_silent_opus_placeholder, rate)
             except (RuntimeError, subprocess.SubprocessError) as exc:
                 logger.warning("%s/%s: skipping base narrator clip (%s)", book_id, seg["id"], exc)
                 continue

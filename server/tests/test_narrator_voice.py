@@ -636,3 +636,97 @@ async def test_narrator_queue_reorder_persistence_and_preemption(aiohttp_client,
     assert fresh_analyzer.narrator_bottom("b3") is True
     assert fresh_analyzer._narrator_preempt is True
     assert fresh_analyzer._narrator_pending_books()[-1] == "b3"
+
+
+async def test_voice_book_narrator_batch_handles_zero_frame_wav_item(aiohttp_server, tmp_path, monkeypatch, caplog):
+    import base64
+    import logging
+
+    # Verify parse_wav_pcm16 still rejects 0-frame WAV by default and rejects corrupt bytes even with allow_empty=True.
+    empty_wav = wav_bytes(b"", 24000)
+    with pytest.raises(ValueError):
+        narrator_voice.parse_wav_pcm16(empty_wav)
+    assert narrator_voice.parse_wav_pcm16(empty_wav, allow_empty=True) == (24000, b"")
+    with pytest.raises(Exception):
+        narrator_voice.parse_wav_pcm16(b"not a wav at all", allow_empty=True)
+
+    add_narrator_voices(tmp_path)
+    monkeypatch.setattr(narrator_voice, "REMOTE_RETRY_FIRST_S", 0.01)
+    monkeypatch.setattr(narrator_voice, "REMOTE_RETRY_MAX_S", 0.05)
+    monkeypatch.setattr(bookfile, "encode_opus", lambda pcm, rate: b"OggS-Z-" + pcm)
+
+    # 64-paragraph book where paragraph 17 returns a valid 0-frame WAV header from OmniVoice.
+    paras = [f"Paragraph {i} spoken cleanly." for i in range(64)]
+    paras[17] = "§17"
+    book_64 = {
+        "title": "Overlord Test, Vol. 1",
+        "author": "Author",
+        "language": "en",
+        "chapters": [{"title": "Chapter 1", "paragraphs": paras, "quotes": []}],
+    }
+
+    batch_calls = 0
+    failures: list[str] = []
+
+    async def fake_batch_speech(request: web.Request) -> web.Response:
+        nonlocal batch_calls
+        batch_calls += 1
+        body = await request.json()
+        texts = body["input"]
+        audio_b64 = []
+        for t in texts:
+            if t == "§17":
+                audio_b64.append(base64.b64encode(wav_bytes(b"", 24000)).decode("ascii"))
+            else:
+                tag = t.encode("utf-8")[:12].ljust(12, b"_")
+                audio_b64.append(base64.b64encode(wav_bytes(tag * 4, 24000)).decode("ascii"))
+        return web.json_response({"audio": audio_b64, "sample_rate": 24000})
+
+    remote_app = web.Application()
+    remote_app.router.add_post("/v1/audio/speech", fake_batch_speech)
+    remote = await aiohttp_server(remote_app)
+
+    cfg = make_cfg(
+        tmp_path,
+        default_voice="story",
+        tts_remote_url=f"http://127.0.0.1:{remote.port}/v1",
+        tts_remote_model="omnivoice-batch",
+    )
+    app = make_app(cfg, specs={"fake": FAKE_ENGINE})
+    store = app[DRAMA_STORE_KEY]
+    store.save_book(BOOK_ID, book_64)
+    store.save_script(BOOK_ID, {
+        "status": "done", "progress": 1.0, "detail": "", "model": "",
+        "characters": {"hero": {"name": "Hero", "gender": "male", "role": "main"}},
+        "lines": {}, "corrections": {}, "chunks_done": [], "narration": [],
+    })
+
+    with caplog.at_level(logging.WARNING, logger="elvenreader.narrator"):
+        async with aiohttp.ClientSession() as session:
+            res = await narrator_voice.voice_book_narrator(
+                app, session, BOOK_ID, on_failure=failures.append, remote_batch_size=64,
+            )
+
+    assert batch_calls == 1 and failures == []
+    assert res["complete"] is True and res["voiced"] == 64 and res["segments"] == 64 and res["added"] == 64
+    assert any(BOOK_ID in rec.message and "c0p17n0" in rec.message for rec in caplog.records)
+
+    eb_path = tmp_path / "books" / BOOK_ID / "book.elvenbook"
+    with zipfile.ZipFile(eb_path) as z:
+        index = json.loads(z.read("audio/index.json"))
+        assert len(index) == 64
+        # Empty segment stored as 100 ms silent placeholder (2400 zero samples = 4800 zero bytes at 24 kHz).
+        slot17 = index["c0p17n0:base"]
+        assert slot17["duration"] == pytest.approx(0.1)
+        assert z.read(slot17["entry"]) == b"OggS-Z-" + (b"\x00\x00" * 2400)
+        # Other items preserved exact audio.
+        expected0 = "Paragraph 0 spoken cleanly.".encode("utf-8")[:12].ljust(12, b"_") * 4
+        assert z.read(index["c0p0n0:base"]["entry"]) == b"OggS-Z-" + expected0
+        expected63 = "Paragraph 63 spoken cleanly.".encode("utf-8")[:12].ljust(12, b"_") * 4
+        assert z.read(index["c0p63n0:base"]["entry"]) == b"OggS-Z-" + expected63
+
+    # Second run sees all 64 slots present and makes 0 remote calls (never loops).
+    async with aiohttp.ClientSession() as session:
+        res2 = await narrator_voice.voice_book_narrator(app, session, BOOK_ID, remote_batch_size=64)
+    assert res2["complete"] is True and res2["added"] == 0 and batch_calls == 1
+
