@@ -39,6 +39,17 @@
   /* Pushes what follows to the right edge; it takes no room of its own, so it never makes the header wrap. */
   header .grow { flex:1 1 0; min-width:0; }
   header nav.headnav { flex:1 1 0; min-width:0; display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:6px 12px; }
+  header.libheader button.navgear { display:none; flex:none; }
+  @media (max-width: 780px) {
+    header.libheader { flex-wrap:nowrap; gap:8px; }
+    header.libheader > * { flex:none; }
+    header.libheader nav.headnav { flex:1 1 0; flex-wrap:nowrap; gap:8px; }
+    header.libheader nav.headnav > a { display:none !important; }
+    header.libheader nav.headnav button.primary { flex:none; white-space:nowrap; }
+    header.libheader nav.headnav .mebtn { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    header.libheader nav.headnav button.navgear:not([hidden]) { display:inline-flex; }
+  }
+  @media (max-width: 640px) { header.libheader { padding:10px 12px; } }
   /* The reading page's header stays one line: the book's title is cut short with ? (in full on hover). */
   header.bookhead { flex-wrap:nowrap; } header.bookhead > * { flex:none; }
   header.bookhead h1 { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -1321,6 +1332,10 @@ const BOOK_ICON = '<path fill="none" stroke="currentColor" stroke-width="1.9" st
   'd="M12 6.8C10 5.3 6.9 4.7 2.8 5.2v13.3c4.1-.5 7.2.1 9.2 1.6 2-1.5 5.1-2.1 9.2-1.6V5.2c-4.1-.5-7.2.1-9.2 1.6zM12 6.8v13.3"/>';
 // A crescent moon, for the sleep timer.
 const MOON_ICON = '<path fill="currentColor" d="M20.4 14.9A8.6 8.6 0 0 1 9.1 3.6a8.6 8.6 0 1 0 11.3 11.3z"/>';
+// A gear, for the collapsed library navigation menu on narrow screens.
+const GEAR_ICON = '<path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" ' +
+  'd="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/>' +
+  '<circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.9"/>';
 
 /* The full-screen icons, in the text's colour: four corners pointing out (enter) or turned inside out (leave). */
 function fullscreenIcon(el, leave) {
@@ -1333,9 +1348,35 @@ function fullscreenIcon(el, leave) {
 /* ------------------------------------------------------------------ library */
 
 async function libraryView() {
+  let waitingCount = 0;
+  let hasOwnBooks = false;
+  function openNavMenu(anchor) {
+    const items = [];
+    if (ME.owner) {
+      items.push(
+        { text: waitingCount ? `Queue (${waitingCount})` : "Queue",
+          title: "Books waiting for analysis; change their order",
+          run: () => { location.href = "/books/queue"; } },
+        { text: "Series", run: () => { location.href = "/books/series"; } },
+        { text: "Pronunciations", title: "How names and words are said in your books",
+          run: () => { location.href = "/books/pronunciations"; } },
+        { text: "Voices", title: "Every voice on the site and who uses it",
+          run: () => { location.href = "/books/voices"; } },
+        { text: "Settings", title: "The speech model the whole site uses, and how book analysis shares the GPU",
+          run: () => { location.href = "/books/settings"; } },
+        { text: "Users", title: "Users: each one's link and QR code to open the library on their devices",
+          run: () => { location.href = "/books/users"; } });
+    } else if (hasOwnBooks) {
+      items.push(
+        { text: "Series", run: () => { location.href = "/books/series"; } },
+        { text: "Pronunciations", title: "How names and words are said in your books",
+          run: () => { location.href = "/books/pronunciations"; } });
+    }
+    if (items.length) popMenu(anchor, items);
+  }
   $("#app").replaceChildren(
-    h("header", {}, libraryLink(),
-      // The buttons and links in one group at the right edge, wrapping inside it (right-aligned) on a narrow screen.
+    h("header", { class: "libheader" }, libraryLink(),
+      // The buttons and links in one group at the right edge; on narrow screens the nav links collapse into the gear menu.
       h("nav", { class: "headnav" },
       h("button", { class: "primary", onclick: () => addBook(refresh) }, "+ Add book"),
       ME.owner ? h("a", { href: "/books/queue", id: "queueLink", title: "Books waiting for analysis; change their order" }, "Queue") : null,
@@ -1350,15 +1391,18 @@ async function libraryView() {
           ? [{ label: "This PC always opens as " + ME.name }]
           : [{ label: "Signed in as " + ME.name },
              { text: "Sign out", title: "Forget this device's link; open another user's link to switch", run: signOut }]) },
-        "\uD83D\uDC64 " + ME.name))),
+        "\uD83D\uDC64 " + ME.name),
+      svgIcon(h("button", { type: "button", class: "hicon navgear", id: "navGear", hidden: !ME.owner,
+        title: "Menu", "aria-label": "Menu", "aria-haspopup": "menu",
+        onclick: (e) => openNavMenu(e.currentTarget) }), GEAR_ICON))),
     h("div", { class: "grid", id: "grid" }, h("p", { class: "muted" }, "Loading\u2026")));
   let siteOpen = false;  // the Site library starts folded; it stays as you leave it while the page is open
   const carouselPos = new Map();  // each series row's scroll position, kept across refreshes
   // Loaded when the page opens (and after adding or analysing a book here); reload the page for newer progress.
   async function refresh() {
     const { books } = await get("/api/books");
-    const waiting = books.filter(b => b.status === "queued" || b.status === "running").length;
-    if ($("#queueLink")) $("#queueLink").textContent = waiting ? `Queue (${waiting})` : "Queue";
+    waitingCount = books.filter(b => b.status === "queued" || b.status === "running").length;
+    if ($("#queueLink")) $("#queueLink").textContent = waitingCount ? `Queue (${waitingCount})` : "Queue";
     const grid = $("#grid");
     if (ME.owner) {
       grid.replaceChildren(...(books.length ? [] : [h("p", { class: "muted" },
@@ -1368,7 +1412,9 @@ async function libraryView() {
     } else {
       // Everyone else: the books they added (theirs to change), then everyone else's, read-only and folded.
       const mine = books.filter(b => b.can_edit), site = books.filter(b => !b.can_edit);
-      for (const l of ["#seriesLink", "#pronLink"]) $(l).style.display = mine.length ? "" : "none";  // their books' only
+      hasOwnBooks = mine.length > 0;
+      for (const l of ["#seriesLink", "#pronLink"]) $(l).style.display = hasOwnBooks ? "" : "none";  // their books' only
+      if ($("#navGear")) $("#navGear").hidden = !hasOwnBooks;
       grid.replaceChildren();
       continueReading(grid, books);
       grid.append(h("h2", { class: "libhead" }, "Your library",
