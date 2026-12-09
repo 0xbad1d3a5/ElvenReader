@@ -353,7 +353,7 @@ in `server\data\config.json` (git-ignored, contains the token):
 | Key | Default | Meaning |
 |---|---|---|
 | `models_dir` | `models` (repo root) | Engine venvs, model weights, compile caches, LLM files. |
-| `default_engine` / `default_voice` | `voxcpm` / first voice | The site's speech model (set on the Settings page) / the voice used when the reader doesn't choose. |
+| `default_engine` / `default_voice` | `voxcpm` / first voice | The site's speech model (Settings page) / the default narrator voice (follows what the admin picks with the reader's person button). |
 | `extra_urls` | `[]` | More addresses for the links and QR codes on the Users page, e.g. `["http://10.8.0.2:3950"]` for the PC on your VPN. |
 | `local_admin` | `true` | A browser on this PC itself (loopback, no reverse-proxy headers) opens as the admin without a token, gets the links page (`/`) and may add books by path. Turn it off when a tunnel or reverse proxy on the same machine forwards visitors on loopback. |
 | `preload` | `true` | Load the default engine at start-up. |
@@ -598,8 +598,8 @@ with `scripts\add_scene_breaks.py --narration`.
   how far in you are (🔖 42% · *chapter*). A place is a chapter, paragraph and character offset,
   which survives the book being analysed again. Kept in `data\books\<id>\bookmarks.json` (and the
   book file, so an import keeps each user's newer place). Deleting a user forgets their places.
-  A narrator voice picked with a book's person button is still kept
-  per browser.
+  Picking a narrator voice with the reader's person button updates the site's default narrator across
+  all books and devices for the admin (and is kept per browser across books for other users).
 * **Library:** every book with its cover, word count, analysis progress and cast status; **+ Add
   book**, and *Analyse* / *Continue analysis* for a book not analysed yet (re-analysing is on the
   book's settings page, section 3).
@@ -679,8 +679,9 @@ with `scripts\add_scene_breaks.py --narration`.
   the whole width (remembered in this browser); on a narrow screen (phone) they slide over the text,
   wherever you are in the book; picking a chapter, tapping outside, ✕ or Esc closes it.
 * **Reading controls:** three square buttons float at the bottom middle of the text: **▶/■** plays
-  from where you are or stops, the **person** button picks the narrator's voice for this book (kept in
-  this browser; ✓ marks the current one), and **⛶ Reading mode** (or the F key) goes full screen
+  from where you are or stops, the **person** button picks the narrator voice (updates the site default
+  across books and devices for the admin, or per browser across books for other users; ✓ marks the
+  current one), and **⛶ Reading mode** (or the F key) goes full screen
   with just the text and these buttons, which then fade when you don't move; there its corners turn
   inward to leave (Esc, or leaving full screen, also ends it). An error while playing shows just above them.
 * **Screen on while reading aloud:** the sun at the top right, on unless you turn it off (kept per

@@ -832,7 +832,10 @@ async def test_default_narrator_voice_setting(aiohttp_client, tmp_path):
     s = await (await client.get("/api/settings", headers=AUTH)).json()
     assert [v["id"] for v in s["voices"]] == ["nar", "story"]  # character voices aren't offered
     r = await client.put("/api/settings", json={"default_voice": "story"}, headers=AUTH)
-    assert (await r.json())["default_voice"] == "story"
+    updated = await r.json()
+    assert r.status == 200 and updated["default_voice"] == "story"
+    assert updated["speech_engine"] == s["speech_engine"] and updated["llm_mode"] == s["llm_mode"]
+    assert updated["status"]["loading"] is None  # changing default_voice never triggers a model reload
     assert (await (await client.get("/api/voices", headers=AUTH)).json())["default"] == "story"
     assert (await client.put("/api/settings", json={"default_voice": "ch-tom"}, headers=AUTH)).status == 400
     assert (await client.put("/api/settings", json={"default_voice": "ghost"}, headers=AUTH)).status == 400

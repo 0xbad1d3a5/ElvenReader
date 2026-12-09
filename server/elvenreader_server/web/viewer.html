@@ -1660,8 +1660,6 @@ async function settingsView() {
     where.addEventListener("change", () => { modeBox.style.display = where.value === "remote" ? "none" : ""; });
     const minutes = (secs) => h("input", { type: "number", min: 1, max: 1440, step: 1, value: Math.round(secs / 60), style: { width: "5em" } });
     const idle = minutes(s.idle_after_s), pause = minutes(s.design_pause_s);
-    const voice = h("select", {}, ...s.voices.map(v => h("option", { value: v.id }, v.name)));
-    voice.value = s.default_voice;
     const act = s.activity || {};
     const now = { reading: "Right now: someone is reading or listening \u2014 analysis runs next to the reading voice.",
       designing: `Right now: voices are being designed \u2014 analysis is paused (about ${Math.ceil((act.design_pause_left_s || 0) / 60)} more min).`,
@@ -1706,7 +1704,7 @@ async function settingsView() {
       save.disabled = true;
       try {
         await api("PUT", "/api/settings", { speech_engine: speech.value, llm_mode: mode.value,
-          llm_backend: where.value, default_voice: voice.value,
+          llm_backend: where.value,
           idle_after_s: Math.max(1, Number(idle.value) || 5) * 60, design_pause_s: Math.max(1, Number(pause.value) || 10) * 60,
           ...(Object.keys(tuning).length ? { tuning } : {}) });
         note.textContent = "\u2713 Saved";
@@ -1732,8 +1730,6 @@ async function settingsView() {
       tunes.length ? h("div", { class: "sr" }, h("h3", {}, "Speech defaults"),
         h("p", { class: "small muted" }, "For every line of every book; a line\u2019s own settings (in its \u201cWho says this?\u201d dialog) win."),
         ...tunes.map(x => x.el)) : null,
-      h("div", { class: "sr" }, h("h3", {}, "Narrator voice"),
-        h("p", { class: "small muted" }, "Reads the narration of every book, unless a book's player picks another."), voice),
       h("div", { class: "sr" }, h("h3", {}, "Voice design"),
         h("p", { class: "small muted" }, `New character voices (casting, Generate Voice, Younger/Older) are designed with ` +
           `${design ? design.label : s.voice_design_engine}, which follows the whole description. It loads next to the reading voice ` +
@@ -2573,9 +2569,18 @@ async function openCharacterEditor(bookId, cid, opts = {}) {
 }
 
 async function bookView(id) {
+  // Admin follows the server's default_voice across all books and devices; non-admin users keep a browser-wide choice.
+  const savedNarrator = ME.owner ? "" : (localStorage.getItem("narrator") || localStorage.getItem("narrator:" + id) || "");
+  if (ME.owner) {
+    localStorage.removeItem("narrator:" + id);
+    localStorage.removeItem("narrator");
+  } else if (!localStorage.getItem("narrator") && savedNarrator) {
+    localStorage.setItem("narrator", savedNarrator);
+    localStorage.removeItem("narrator:" + id);
+  }
   const st = {
     id, book: null, script: null, voices: [], engines: [], chapter: 0,
-    narrator: localStorage.getItem("narrator:" + id) || "",
+    narrator: savedNarrator,
     units: [], playing: -1, audio: new Audio(), fetches: new Map(), session: null, pictures: {},
     tierHi: localStorage.getItem("tierHi") || "",
   };
@@ -2841,8 +2846,7 @@ async function bookView(id) {
       return d;
     });
     const list = nonNull(groups);
-    // The book's narrator first (third-person narration, and the passages no character narrates): its voice, kept per
-    // browser like the 👤 button's.
+    // The book's narrator first (third-person narration, and the passages no character narrates): same voice as the 👤 button.
     const voice = st.narrator || st.defaultVoice;
     const narratorRow = !q || "narrator".includes(q) ? h("div", { class: "char", title: "The narrator's voice: click to change",
         onclick: (e) => narratorMenu(e.currentTarget) },
@@ -2880,15 +2884,19 @@ async function bookView(id) {
     ]);
   }
 
-  // The narrator's voice for this book (kept in this browser): the 👤 button's menu.
+  // The narrator's voice (server default for the admin; browser-wide for other users): the 👤 button's menu.
   const narratorVoices = () => st.voices.filter(v => v.source !== "character");
   function renderSelectors() {
     const narrators = narratorVoices();
-    // A narrator picked for this book that no longer exists (deleted) falls back to the default.
-    if (narrators.length && st.narrator && !narrators.some(v => v.id === st.narrator)) { st.narrator = ""; localStorage.removeItem("narrator:" + st.id); }
+    // A browser-saved narrator that no longer exists (deleted) falls back to the server default.
+    if (narrators.length && st.narrator && !narrators.some(v => v.id === st.narrator)) {
+      st.narrator = "";
+      localStorage.removeItem("narrator");
+      localStorage.removeItem("narrator:" + st.id);
+    }
+    const active = st.narrator || st.defaultVoice;
     const b = $("#narratorBtn");
-    if (b) b.title = "Narrator voice: " + (st.narrator && st.narrator !== st.defaultVoice ? voiceName(st.narrator)
-      : voiceName(st.defaultVoice) + " (default)");
+    if (b) b.title = active ? "Narrator voice: " + voiceName(active) : "Narrator voice";
   }
   // The voice names in the text's "Narrated by …" lines, once the voices are known or the narrator changes (in place:
   // rendering the text again would stop playback).
@@ -2924,16 +2932,34 @@ async function bookView(id) {
     ]);
   }
   function narratorMenu(anchor) {
-    const pick = (vid) => {
+    const active = st.narrator || st.defaultVoice;
+    const pick = async (vid) => {
+      if (!vid || vid === active) return;
+      if (ME.owner) {
+        const prev = st.defaultVoice;
+        st.defaultVoice = vid;
+        st.narrator = "";
+        localStorage.removeItem("narrator:" + st.id);
+        localStorage.removeItem("narrator");
+        renderSelectors(); renderCast(); renderVoiceNames();
+        try {
+          await api("PUT", "/api/settings", { default_voice: vid });
+        } catch (e) {
+          st.defaultVoice = prev;
+          renderSelectors(); renderCast(); renderVoiceNames();
+          alert(e.message);
+          return;
+        }
+        flushAudio(); renderSelectors(); renderCast(); renderVoiceNames();
+        return;
+      }
       st.narrator = vid;
-      if (vid) localStorage.setItem("narrator:" + st.id, vid); else localStorage.removeItem("narrator:" + st.id);
+      localStorage.setItem("narrator", vid);
+      localStorage.removeItem("narrator:" + st.id);
       flushAudio(); renderSelectors(); renderCast(); renderVoiceNames();
     };
-    const current = st.narrator === st.defaultVoice ? "" : st.narrator;
     popMenu(anchor, [{ label: "Narrator voice" },
-      { text: voiceName(st.defaultVoice) + " (default)", on: !current, run: () => pick("") },
-      ...narratorVoices().filter(v => v.id !== st.defaultVoice)
-        .map(v => ({ text: v.name, on: current === v.id, run: () => pick(v.id) }))]);
+      ...narratorVoices().map(v => ({ text: v.name, on: active === v.id, run: () => pick(v.id) }))]);
   }
 
   function gotoChapter(i) {
