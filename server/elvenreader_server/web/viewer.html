@@ -135,13 +135,15 @@
   .pron .pmore label { margin-top:8px; }
   .pron .pcheck { display:flex !important; align-items:center; gap:6px; } .pron .pcheck input { width:auto; margin:0; }
   .pron .pall { margin-top:10px; text-align:right; }
-  .prow { display:flex; align-items:center; gap:8px; padding:7px 2px; border-bottom:1px solid var(--line); }
-  .prow .pt { font-weight:600; } .prow .pr { color:var(--muted); }
-  .prow .ps { font-size:11px; color:var(--muted); border:1px solid var(--line); border-radius:8px; padding:0 6px; }
+  .prow { display:flex; align-items:center; gap:8px; padding:7px 2px; border-bottom:1px solid var(--line); min-width:0; }
+  .prow .pt { font-weight:600; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .prow .pr { color:var(--muted); min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .prow .ps { font-size:11px; color:var(--muted); border:1px solid var(--line); border-radius:8px; padding:0 6px; flex:0 1 auto; }
   .sr .plist { margin-top:4px; border-top:1px solid var(--line); }  /* Book settings and the Pronunciations page */
   .prow .ps { max-width:45%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .sr.flash { border-color:var(--accent); }
-  .prow .grow, .sr h3 .grow { flex:1; }
+  .prow .grow, .sr h3 .grow { flex:1 1 0; min-width:0; }
+  .prow button { flex:none; white-space:nowrap; }
   .sr.pempty { padding-top:8px; padding-bottom:8px; } .sr.pempty h3 { margin:0; font-weight:500; } .sr.pempty h3 .muted { white-space:nowrap; }
   .pron .grow { flex:1; }
   @media (max-width: 480px) { .pron .pfields { grid-template-columns:1fr; } }
@@ -181,7 +183,8 @@
   .serieslist .sr h3 > .small { flex:none; white-space:nowrap; }
   .serieslist .sr h3 > .grow { flex:1 1 0; min-width:0; }
   .userlinks { display:flex; flex-direction:column; gap:6px; margin-top:8px; }
-  .ulink { display:flex; gap:6px; align-items:center; }
+  .ulink { display:flex; gap:6px; align-items:center; min-width:0; }
+  .ulink button { flex:none; white-space:nowrap; }
   .userlinks .ulink input { flex:1; min-width:0; font-family:ui-monospace, monospace; font-size:12px; }
   .userlinks .qr { width:180px; height:180px; background:#fff; border-radius:6px; padding:4px; }
   .userlinks .qr svg { width:100%; height:100%; }
@@ -194,8 +197,9 @@
   .permtable th:last-child, .permtable td:last-child { padding-right:0; }
   .permtable td.no { color:var(--muted); }
   .serieslist ol { margin:6px 0 0; padding-left:22px; }
-  .vollist .volrow { display:flex; gap:12px; padding:3px 0; border-bottom:1px solid var(--line); font-size:14px; }
+  .vollist .volrow { display:flex; gap:12px; padding:3px 0; border-bottom:1px solid var(--line); font-size:14px; min-width:0; }
   .vollist .volrow .vn { flex:0 0 8.5em; color:var(--muted); white-space:nowrap; }
+  .vollist .volrow > :not(.vn) { flex:1 1 0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .vollist .volrow.here .vn { color:var(--fg); font-weight:600; }
   #bs select.seriessel { min-width:min(100%, 26em); max-width:100%; }
   .casttable { width:100%; border-collapse:collapse; font-size:14px; table-layout:fixed; }
@@ -220,13 +224,18 @@
   @media (max-width: 600px) { .actrow { grid-template-columns:1fr; } }
   .sr .row button.small { margin:0; }
   .qrow { display:flex; gap:10px; align-items:center; background:var(--card); border:1px solid var(--line); border-radius:8px;
-    padding:6px 10px; margin-bottom:6px; }
+    padding:6px 10px; margin-bottom:6px; min-width:0; }
   .qrow.drag { opacity:.4; } .qrow.over { border-top:3px solid var(--accent); }
-  .qrow .qhandle { cursor:grab; color:var(--muted); font-size:18px; user-select:none; }
-  .qrow .qpos { width:1.6em; text-align:right; color:var(--muted); font-variant-numeric:tabular-nums; }
+  .qrow .qhandle { flex:none; cursor:grab; color:var(--muted); font-size:18px; user-select:none; }
+  .qrow .qpos { flex:none; min-width:2.2em; text-align:right; color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap; }
   .qrow .qcover { width:34px; height:50px; flex:none; background:#8883; border-radius:3px; overflow:hidden; }
   .qrow .qcover img { width:100%; height:100%; object-fit:cover; }
-  .qrow .qinfo { min-width:0; flex:1 1 auto; } .qrow .qtitle { font-weight:600; color:inherit; }
+  .qrow .qinfo { min-width:0; flex:1 1 0; }
+  .qrow .qtitle { display:block; font-weight:600; color:inherit; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .qrow:not(.now) .qinfo > .small { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .qrow .qnowhead { display:flex; align-items:center; gap:8px; min-width:0; }
+  .qrow .qnowhead .qtitle { flex:0 1 auto; min-width:0; }
+  .qrow .qnowhead .qbadge { flex:none; white-space:nowrap; border:1px solid var(--line); border-radius:10px; padding:0 7px; }
   .qrow.now { border-color:var(--accent); }
   .qrow .qbtns { display:flex; gap:10px; flex:none; } .qrow .qbtns .iconbtn { font-size:16px; padding:4px 8px; }
   .book { background:var(--card); border:1px solid var(--line); border-radius:10px; overflow:hidden; display:flex; flex-direction:column; color:inherit; }
@@ -259,8 +268,8 @@
   .char { display:flex; align-items:center; gap:8px; padding:3px 6px; border-radius:6px; cursor:pointer; min-height:28px; }
   .char:hover { background:var(--line); } .char.on { box-shadow:inset 0 0 0 1px var(--accent); }
   .char .sw { width:9px; height:9px; border-radius:50%; flex:none; }
-  .char .nm { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .char .cnt { color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; }
+  .char .nm { flex:1 1 0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .char .cnt { flex:none; white-space:nowrap; color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; }
   .char .gap { width:22px; flex:none; }
   p.narrated { cursor:pointer; } p.narrated:hover { color:var(--fg); text-decoration:underline dotted; }
   header a.hicon, header button.hicon { display:inline-flex; align-items:center; line-height:1; padding:3px 4px; border-radius:6px; color:var(--fg); }
@@ -271,7 +280,8 @@
   .iconbtn { border:0; background:none; padding:2px 5px; color:var(--muted); line-height:1; border-radius:5px; flex:none; }
   .iconbtn:hover { color:var(--accent); background:var(--line); }
   .iconbtn svg { display:block; } .iconbtn.del:hover { color:#e5534b; }
-  .casthead { display:flex; align-items:center; gap:6px; margin:16px 0 6px; } .casthead h3 { margin:0; flex:1; }
+  .casthead { display:flex; align-items:center; gap:6px; margin:16px 0 6px; min-width:0; } .casthead h3 { margin:0; flex:1 1 0; min-width:0; }
+  .casthead .small { flex:none; white-space:nowrap; }
   #castSearch { width:100%; margin-bottom:4px; }
   details.tier > summary { cursor:pointer; font-size:12.5px; font-weight:600; color:var(--muted); margin:10px 0 2px; list-style-position:inside; }
   .menu { position:fixed; z-index:50; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:4px;
@@ -289,7 +299,7 @@
     border-radius:0; border:0; border-left:1px solid var(--line); padding:0 0 env(safe-area-inset-bottom); }
   .drawer .dh { position:sticky; top:0; z-index:2; background:var(--card); display:flex; align-items:center; gap:8px;
     padding:12px 16px; border-bottom:1px solid var(--line); }
-  .drawer .dh h2 { margin:0; font-size:18px; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .drawer .dh h2 { margin:0; font-size:18px; flex:1 1 0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .drawer .dh .sw { width:12px; height:12px; border-radius:50%; flex:none; }
   .drawer section { padding:10px 16px 14px; border-bottom:1px solid var(--line); }
   .drawer section h4 { margin:0 0 8px; font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); }
@@ -384,11 +394,13 @@
   .vspec .vpreview { font-size:12.5px; color:var(--muted); line-height:1.4; padding:7px 9px; border-radius:6px;
     border:1px dashed var(--line); background:color-mix(in srgb, var(--card) 70%, transparent); }
   .takes button:disabled { opacity:.4; cursor:default; pointer-events:none; }
-  .pastrow { flex-wrap:nowrap; } .pastrow .pastdesc { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .pastrow { flex-wrap:nowrap; min-width:0; } .pastrow .pastdesc { flex:1 1 0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .pastrow button { flex:none; white-space:nowrap; }
   .chlines h3 { margin:18px 0 4px; font-size:15px; }
-  .lrow { display:flex; gap:8px; align-items:baseline; padding:5px 0; border-bottom:1px solid var(--line); }
-  .lrow .lt { flex:1; line-height:1.45; }
-  .lrow .ld { color:var(--muted); font-size:12px; margin-left:6px; white-space:nowrap; }
+  .lrow { display:flex; gap:8px; align-items:baseline; padding:5px 0; border-bottom:1px solid var(--line); min-width:0; }
+  .lrow .lt { flex:1 1 0; min-width:0; line-height:1.45; }
+  .lrow .ld { flex:none; color:var(--muted); font-size:12px; margin-left:6px; white-space:nowrap; }
+  .lrow button { flex:none; white-space:nowrap; }
   .casttable a.lines { color:inherit; text-decoration:underline dotted; }
   .book .bm { color:var(--accent); margin-top:2px; }
   .mention { text-decoration: underline dotted var(--line); text-underline-offset: 3px; }
@@ -454,15 +466,15 @@
     aside.open { transform:none; visibility:visible; }
     aside .sidehead { position:sticky; top:0; z-index:1; background:var(--card); display:flex; align-items:center;
       padding:10px 0 4px; border-bottom:1px solid var(--line); }
-    aside .sidehead strong { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    aside .sidehead strong { flex:1 1 0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     body.sideopen .scrim { display:block; position:fixed; inset:0; z-index:39; background:#0006; }
     body.sideopen { overflow:hidden; }
     main { padding:16px 16px 160px; overflow:visible; min-width:0; } body { overflow-x:hidden; } main .text { font-size:16px; }
     body.reading .layout { height:auto; } body.reading main { padding:28px 16px 96px; }
     .readctl { left:50%; }
-    .qrow { flex-wrap:wrap; gap:8px; } .qrow .qhandle, .qrow .grow { display:none; }
-    .qrow .qinfo { flex:1 1 calc(100% - 90px); }
-    .qrow .qbtns { flex:1 1 100%; display:flex; justify-content:flex-end; gap:14px; margin-top:-4px; }
+    .qrow { flex-wrap:wrap; gap:8px; } .qrow .qhandle { display:none; }
+    .qrow .qinfo { flex:1 1 0; min-width:0; }
+    .qrow .qbtns { flex:1 0 100%; display:flex; justify-content:flex-end; gap:14px; margin-top:-4px; }
     .qrow .qbtns .iconbtn { font-size:17px; padding:4px 8px; }
   }
 </style>
@@ -1235,8 +1247,8 @@ async function bookSettingsView(id) {
           h("div", { class: "small muted", style: { margin: "8px 0 4px" } }, `The series\u2019 books in your library (${group.volumes.length}), in volume order:`),
           ...group.volumes.slice().sort(byVolume).map(v => h("div", { class: "volrow" + (v.id === id ? " here" : "") },
             h("span", { class: "vn" }, (v.volume || []).length ? volumeLabel(v) : "\u2014"),
-            v.id === id ? h("span", {}, v.title, h("span", { class: "muted small" }, " \u00b7 this book"))
-              : h("a", { href: `/books/${v.id}/settings` }, v.title)))) : null),
+            v.id === id ? h("span", { title: v.title }, v.title, h("span", { class: "muted small" }, " \u00b7 this book"))
+              : h("a", { href: `/books/${v.id}/settings`, title: v.title }, v.title)))) : null),
       card("Base narrator (pre-voiced read)",
         h("div", { style: { display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" } }, baseSel, saveBase, baseMsg),
         h("div", { class: "small", style: { marginTop: "6px" } }, baseStatus),
@@ -1782,13 +1794,13 @@ async function queueView() {
     const isNarratorJob = cur && cur.kind === "narrator_voice";
     const makeRow = (kind, ids, putPath, opts) => (b, i) => {
       const move = (from, to) => { const o = ids.slice(); o.splice(to, 0, o.splice(from, 1)[0]); send(putPath, o); };
+      const sub = opts.subtitle(b);
       const r = h("div", { class: "qrow", draggable: "true", "data-id": b.id },
         h("span", { class: "qhandle", title: "Drag to reorder" }, "\u2817"),
         h("span", { class: "qpos" }, String(i + 1)), cover(b),
         h("div", { class: "qinfo" },
-          h("a", { href: `/books/${b.id}`, class: "qtitle" }, b.title),
-          h("div", { class: "small muted" }, opts.subtitle(b))),
-        h("span", { class: "grow" }),
+          h("a", { href: `/books/${b.id}`, class: "qtitle", title: b.title }, b.title),
+          h("div", { class: "small muted", title: sub }, sub)),
         h("span", { class: "qbtns" },
           h("button", { class: "iconbtn", title: opts.nowTitle(b), onclick: () => post(opts.nowPath(b)) }, "\u25B6\uFE0E"),
           h("button", { class: "iconbtn", title: opts.topTitle, disabled: i === 0, onclick: () => move(i, 0) }, "\u2912"),
@@ -1841,9 +1853,9 @@ async function queueView() {
       h("h3", {}, "Running now"),
       cur ? h("div", { class: "qrow now" }, cover(cur),
         h("div", { class: "qinfo" },
-          h("div", { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
-            h("a", { href: `/books/${cur.id}`, class: "qtitle" }, cur.title),
-            h("span", { class: "small muted", style: { border: "1px solid var(--line)", borderRadius: "10px", padding: "0 7px" } },
+          h("div", { class: "qnowhead" },
+            h("a", { href: `/books/${cur.id}`, class: "qtitle", title: cur.title }, cur.title),
+            h("span", { class: "small muted qbadge" },
               cur.job_label || (isNarratorJob ? "Narrator-only audio" : "Text analysis"))),
           h("div", { class: "bar" }, h("div", { style: { width: Math.round((cur.progress || 0) * 100) + "%" } })),
           h("div", { class: "small muted" }, `${Math.round((cur.progress || 0) * 100)}% \u00b7 ${cur.detail || ""}`),
@@ -1863,7 +1875,7 @@ async function queueView() {
         "and analysis pauses while you design voices.") : null,
       q.casting.length ? h("h3", {}, `Voices still to create (${q.casting.length})`) : null,
       ...q.casting.map(b => h("div", { class: "qrow" }, cover(b), h("div", { class: "qinfo" },
-        h("a", { href: `/books/${b.id}`, class: "qtitle" }, b.title), h("div", { class: "small muted" }, b.detail || "")))),
+        h("a", { href: `/books/${b.id}`, class: "qtitle", title: b.title }, b.title), h("div", { class: "small muted", title: b.detail || "" }, b.detail || "")))),
       nvQueued.length ? h("h3", {}, `Narrator-only audio queue (${nvQueued.length})`) : null,
       nvQueued.length ? h("p", { class: "small muted" },
         "Runs automatically once text analysis finishes (yields if a new book is queued for analysis). " +
