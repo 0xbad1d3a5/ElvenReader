@@ -339,6 +339,7 @@
   .vspec .vchip:disabled { opacity:.35; cursor:not-allowed; }
   .vspec .vpreview { font-size:12.5px; color:var(--muted); line-height:1.4; padding:7px 9px; border-radius:6px;
     border:1px dashed var(--line); background:color-mix(in srgb, var(--card) 70%, transparent); }
+  .takes button:disabled { opacity:.4; cursor:default; pointer-events:none; }
   .pastrow { flex-wrap:nowrap; } .pastrow .pastdesc { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .chlines h3 { margin:18px 0 4px; font-size:15px; }
   .lrow { display:flex; gap:8px; align-items:baseline; padding:5px 0; border-bottom:1px solid var(--line); }
@@ -2294,7 +2295,17 @@ async function openVoiceEditor(voiceId, ctx = {}) {
   let [v, schema] = await Promise.all([get(`/api/voices/${voiceId}`), getVoiceSpecSchema()]);
   const engines = await installedEngines().catch(() => []);
   const designers = engines.filter(e => e.voice_design);
-  let takes = [];                // generated options to choose from
+  let takes = [];                // generated options (3 slots: null while pending, or candidate object)
+  let designAbort = null;        // AbortController for in-flight progressive generation
+  let designRun = 0;             // monotonic token to ignore stale completions
+  const takesBox = h("div", { class: "takes" });
+  const cancelDesign = () => {
+    designRun++;
+    if (designAbort) { designAbort.abort(); designAbort = null; }
+  };
+  if (inline) inline._cancelDesign = cancelDesign;
+  const hostDlg = inline ? inline.closest("dialog") : d;
+  if (hostDlg) hostDlg.addEventListener("close", cancelDesign, { once: true });
   let message = "";              // short status line ("Saved.")
   let clip = null;               // advanced: { blob, url, duration } for an uploaded reference
   const ui = {};                 // inputs that survive re-rendering
@@ -2390,22 +2401,67 @@ async function openVoiceEditor(voiceId, ctx = {}) {
     a.ontimeupdate = () => { if (a.currentTime >= e) { a.pause(); a.ontimeupdate = null; } };
   }
 
+  function renderTakes() {
+    if (!takes.length) { takesBox.replaceChildren(); return; }
+    takesBox.replaceChildren(...takes.map((t, i) => h("div", { class: "line" },
+      h("button", { type: "button", disabled: !t || undefined,
+        onclick: () => t && playPath(`/api/voice-candidates/${t.id}/audio`) }, `\u25B6 Option ${i + 1}`),
+      h("button", { type: "button", disabled: !t || undefined,
+        onclick: (e) => t && keep(e.currentTarget, t, i) }, "Use this"))));
+  }
+
+  function pickSeeds(n = 3) {
+    const out = [];
+    while (out.length < n) {
+      const s = Math.floor(Math.random() * 100000);
+      if (!out.includes(s)) out.push(s);
+    }
+    return out;
+  }
+
   async function makeTakes(btn) {
+    cancelDesign();
+    const run = ++designRun;
+    const ctrl = (designAbort = new AbortController());
     const spec = specEd.getSpec();
-    await making(btn, async () => {
-      const body = { voice_spec: spec, count: 3 };  // every design says the same standard passage
-      if (ctx.book) body.book = ctx.book;  // the book it's for (other users may design for their own books' characters)
-      const r = (await api("POST", `/api/voices/${v.id}/design`, body)).data;
-      takes = r.candidates;
-      message = "";
-      render();
-      playPath(`/api/voice-candidates/${takes[0].id}/audio`);
+    const seeds = pickSeeds(3);
+    takes = [null, null, null];
+    message = "";
+    renderTakes();
+    await whileMaking(btn, async () => {
+      for (let i = 0; i < 3; i++) {
+        if (run !== designRun || !takesBox.isConnected) return;
+        const body = { voice_spec: spec, count: 1, seeds: [seeds[i]] };
+        if (ctx.book) body.book = ctx.book;  // the book it's for (other users may design for their own books' characters)
+        let r;
+        try {
+          r = (await api("POST", `/api/voices/${v.id}/design`, body, ctrl.signal)).data;
+        } catch (e) {
+          if (e && e.name === "AbortError") return;
+          if (run !== designRun || !takesBox.isConnected) return;
+          takes = takes.filter(Boolean);
+          renderTakes();
+          alert(e.message);
+          return;
+        }
+        if (run !== designRun || !takesBox.isConnected) return;
+        const cand = r.candidates && r.candidates[0];
+        if (cand) {
+          takes[i] = cand;
+          renderTakes();
+          if (i === 0) playPath(`/api/voice-candidates/${cand.id}/audio`);
+        }
+      }
+    }).finally(() => {
+      if (designAbort === ctrl) designAbort = null;
     });
   }
   async function keep(btn, take, i) {
+    cancelDesign();
     await busy(btn, "Saving\u2026", async () => {
       const id = await target();
       takes = [];
+      renderTakes();
       untouch("name");
       const saved = (await api("POST", `/api/voices/${id}/design/${take.id}`)).data;
       if (saved.voice_spec) specEd.setSpec(saved.voice_spec);
@@ -2440,13 +2496,11 @@ async function openVoiceEditor(voiceId, ctx = {}) {
       ctx.character && otherVolumes().length ? h("p", { class: "small muted", style: { margin: "4px 0" } },
         `Changes apply to ${ctx.characterName || "this character"} in all ${otherVolumes().length + 1} of the series\u2019 books they\u2019re in.`) : null,
       h("div", { class: "line" },
-        h("button", { class: "primary", disabled: !designers.length, onclick: (e) => makeTakes(e.target) },
+        h("button", { class: "primary", disabled: !designers.length, onclick: (e) => makeTakes(e.currentTarget) },
           "Generate Voice"),
         h("button", { type: "button", onclick: () => specEd.resetToNormal() }, "Reset to normal"),
         message ? h("span", { class: "small" }, message) : null),
-      takes.length ? h("div", {}, ...takes.map((t, i) => h("div", { class: "line" },
-        h("button", { onclick: () => playPath(`/api/voice-candidates/${t.id}/audio`) }, `\u25B6 Option ${i + 1}`),
-        h("button", { onclick: (e) => keep(e.target, t, i) }, "Use this")))) : null,
+      (() => { renderTakes(); return takesBox; })(),
     ];
   }
 
@@ -2718,6 +2772,7 @@ async function openCharacterEditor(bookId, cid, opts = {}) {
   function voiceEditor(c) {
     if (!c.voice) return null;
     if (!voiceBox || voiceBoxFor !== c.voice) {
+      if (voiceBox && voiceBox._cancelDesign) voiceBox._cancelDesign();
       voiceBox = h("div", { class: "voiceedit" });
       voiceBoxFor = c.voice;
       const prof = { gender: c.gender, age: c.age, ...(c.profile || {}), ...(c.profile_user || {}) };
@@ -2807,9 +2862,9 @@ async function openCharacterEditor(bookId, cid, opts = {}) {
           c.voice ? h("button", { class: "iconbtn", title: "Play the current voice", onclick: () => play(c.voice) }, "\u25B6") : null,
           voiceSel,
           c.voice && !ro ? h("button", { type: "button", class: voiceEditing ? "primary" : null,
-            // Done folds the editor and drops what wasn't kept (a typed description, options not used): nothing is
+            // Done folds the editor and drops what wasn't kept (options not used, in-flight generation): nothing is
             // saved but a voice you chose with Use this.
-            onclick: () => { voiceEditing = !voiceEditing; if (!voiceEditing) voiceBox = null; render(); } },
+            onclick: () => { voiceEditing = !voiceEditing; if (!voiceEditing) { if (voiceBox && voiceBox._cancelDesign) voiceBox._cancelDesign(); voiceBox = null; } render(); } },
             voiceEditing ? "Done" : "Edit voice\u2026") : null),
         voiceEditing ? voiceEditor(c) : (() => {
           const v = voices.find(x => x.id === c.voice);
