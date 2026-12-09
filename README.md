@@ -562,11 +562,14 @@ be deleted until that's done.
 and marked *(no volume number)* on the Series page. Rename it on its **Book settings** page (*Title*), or
 with ✎ on the Series page, e.g. *Sword Art Online 19: Moon Cradle* → *Sword Art Online,
 Vol. 19: Moon Cradle*. The book stays in its series, and uploading the file again keeps your
-title. **Volumes are always analysed in order.** A book added for analysis queues ahead of later
-volumes of its series that are waiting. If a later volume is being analysed, it steps aside,
-keeps its progress and continues right after. Whatever order the Queue page is given (by hand, *Analyse now*,
-*to the bottom*, a restart), the next book taken is the earliest volume of its series that's
-waiting. So each volume is labelled knowing the characters of the volumes before it.
+title. **Books are always processed in series + numerical volume order by default** (for both text analysis and
+narrator-only pre-voicing, grouping series together and sorting volumes numerically — including multi-part
+and half-volumes — followed by standalones) unless manually reordered on the Queue page. Once a manually
+ordered waiting queue drains empty, future uploads default back to series order. Even when reordered by
+hand (*Analyse now*, *to the bottom*, or a restart), a book added for analysis queues ahead of later
+volumes of its series that are waiting, an earlier volume preempts a later volume of the same series, and
+the next book taken is always the earliest volume of its series that's waiting so each volume is labelled
+knowing the characters of the volumes before it.
 
 Book IDs are the first 16 hex digits of the EPUB file's SHA-1, and each quotation's ID is
 `c<chapter>p<paragraph>q<offset>`. The parser (`elvenreader_server/epub.py`) is a port of the
@@ -1230,7 +1233,7 @@ Compacting a book's profiles at the end takes one call of about 15 seconds.
 
 Edit any voice by hand in the viewer: *Edit voice…* in a character's panel, or **Voices**
 (http://127.0.0.1:3950/books/voices, linked from the library for the admin). The Voices page separates
-**Narrator voices** from **Character voices** (including pool voices), with live search filtering and who uses each voice.
+**Narrator voices**, **Pooled voices**, and **Character voices**, with live search filtering and who uses each voice.
 At startup, voices made for characters that nothing reaches any more are deleted with their earlier
 versions: left behind when a new analysis renamed, merged or dropped a character, or replaced
 without a trace. Kept are voices a book's character uses, the series' memories, the default reader

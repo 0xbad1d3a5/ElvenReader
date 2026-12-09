@@ -29,6 +29,12 @@ def series_name(title: str) -> str:
 
 
 _VOLUME_NUMBER = re.compile(r"\b(?:vol(?:ume)?|v|book|part|no|tome)\.?\s*(\d+(?:\.\d+)?)\b|#\s*(\d+)", re.IGNORECASE)
+_NAT = re.compile(r"(\d+(?:\.\d+)?)")
+
+
+def _natural_key(text: str) -> tuple:
+    parts = _NAT.split((text or "").strip().casefold())
+    return tuple((0, float(p), "") if i % 2 else (1, 0.0, p) for i, p in enumerate(parts) if p)
 
 
 def volume_key(title: str) -> list[float]:
@@ -339,6 +345,42 @@ def series_info(app: web.Application, book_id: str) -> dict:
     detected = series_name(summary.get("title", ""))
     return {"series": summary.get("series") or detected, "auto": not summary.get("series"), "detected": detected,
             "title": summary.get("title", ""), "volume": volume_key(summary.get("title", ""))}
+
+
+def sort_books_by_series(app: web.Application, book_ids) -> list[str]:
+    """Canonical processing order for multiple books: multi-book series grouped by series name and
+    sorted by numeric volume tuple (handling Part/Vol pairs, half-volumes, and multi-digit volumes),
+    followed by standalone books sorted by natural title."""
+    from .dramatize import DRAMA_STORE_KEY
+
+    ids = list(book_ids)
+    if len(ids) <= 1:
+        return ids
+    # Count series membership across the whole library (plus the given set) so even a single queued
+    # volume of an existing multi-volume series is recognised as a series book.
+    all_ids = set(ids)
+    if DRAMA_STORE_KEY in app:
+        all_ids.update(app[DRAMA_STORE_KEY].ids())
+    counts: dict[str, int] = {}
+    infos: dict[str, dict] = {}
+    for bid in all_ids:
+        info = series_info(app, bid)
+        infos[bid] = info
+        slug = series_slug(info["series"]) if info["series"] else ""
+        if slug:
+            counts[slug] = counts.get(slug, 0) + 1
+
+    def key(bid: str) -> tuple:
+        info = infos[bid]
+        sname = info.get("series") or ""
+        slug = series_slug(sname) if sname else ""
+        vol = info.get("volume") or []
+        title = info.get("title") or bid
+        is_single = 0 if (counts.get(slug, 0) >= 2 or bool(vol) or not info.get("auto", True)) else 1
+        has_vol = 0 if vol else 1
+        return (is_single, _natural_key(sname or title), has_vol, tuple(vol), _natural_key(title), bid)
+
+    return sorted(ids, key=key)
 
 
 def _write_meta_series(app: web.Application, book_id: str, name: str) -> None:

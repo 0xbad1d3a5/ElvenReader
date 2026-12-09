@@ -2369,29 +2369,39 @@ async function voicesView() {
         } finally { note.remove(); }
       });
   }
-  $("header").append(h("button", { class: "primary", onclick: () => newVoice() }, "New voice"));
   function render() {
     const q = ($("#vsearch").value || "").trim().toLowerCase();
     const matches = (v) => !q || [v.name, v.description, v.instruct, usedByText(v)].join(" ").toLowerCase().includes(q);
-    const narrators = voices.filter(v => v.source !== "character" && matches(v));
-    const characters = voices.filter(v => v.source === "character" && matches(v));
+    const isPool = (v) => v.id.startsWith("pool-");
+    const narrators = voices.filter(v => !isPool(v) && v.source !== "character" && matches(v));
+    const pooled = voices.filter(v => isPool(v) && matches(v))
+      .sort((a, b) => (poolRank(a.id) - poolRank(b.id)) || a.name.localeCompare(b.name));
+    const characters = voices.filter(v => !isPool(v) && v.source === "character" && matches(v));
     const table = (list, isNarrator) => h("table", { class: "vt" },
       h("tr", {}, h("th", {}, ""), h("th", {}, "Voice"), h("th", {}, "Used by"), h("th", {}, "")),
       ...list.map(v => h("tr", {},
         h("td", {}, h("button", { title: "Play the reference clip", onclick: () => playPath(`/api/voices/${v.id}/audio`) }, "\u25B6")),
         h("td", {}, h("div", {}, h("b", {}, v.name),
-          v.id.startsWith("pool-") ? h("span", { class: "muted small" }, " \u00b7 pool") : null,
           h("span", { class: "muted small" }, ` \u00b7 ${v.source}${v.language ? " \u00b7 " + v.language : ""}`)),
           h("div", { class: "small muted" }, v.description || v.instruct || "")),
         h("td", { class: "small" }, isNarrator && !v.used_by.length ? h("span", { class: "muted" }, "Available for any book") : usedByText(v)),
         h("td", {}, h("button", { onclick: () => openVoiceEditor(v.id, { onChange: load }) }, "Edit")))));
-    const totalNarr = voices.filter(v => v.source !== "character").length;
-    const totalChar = voices.length - totalNarr;
+    const totalNarr = voices.filter(v => !isPool(v) && v.source !== "character").length;
+    const totalPool = voices.filter(isPool).length;
+    const totalChar = voices.length - totalNarr - totalPool;
     const sections = [];
     if (!q || narrators.length) {
       sections.push(
-        h("h3", { style: { margin: "14px 0 6px" } }, `Narrator voices (${narrators.length})`),
+        h("div", { style: { display: "flex", alignItems: "center", gap: "10px", margin: "14px 0 6px" } },
+          h("h3", { style: { margin: 0 } }, `Narrator voices (${narrators.length})`),
+          h("button", { class: "primary", onclick: () => newVoice() }, "New voice")),
         narrators.length ? table(narrators, true) : h("p", { class: "small muted" }, "No narrator voices yet."),
+      );
+    }
+    if (!q || pooled.length) {
+      sections.push(
+        h("h3", { style: { margin: "22px 0 6px" } }, `Pooled voices (${pooled.length})`),
+        pooled.length ? table(pooled, false) : h("p", { class: "small muted" }, "No pooled voices yet."),
       );
     }
     if (!q || characters.length) {
@@ -2400,12 +2410,14 @@ async function voicesView() {
         characters.length ? table(characters, false) : h("p", { class: "small muted" }, "No character voices yet."),
       );
     }
-    if (q && !narrators.length && !characters.length) {
+    if (q && !narrators.length && !pooled.length && !characters.length) {
       sections.push(h("p", { class: "small muted" }, `No voices match \u201c${q}\u201d.`));
     }
     $("#vlist").replaceChildren(
       h("p", { class: "small muted" },
-        `${totalNarr} narrator voice${totalNarr === 1 ? "" : "s"}, ${totalChar} character voice${totalChar === 1 ? "" : "s"}. ` +
+        `${totalNarr} narrator voice${totalNarr === 1 ? "" : "s"}, ` +
+        `${totalPool} pooled voice${totalPool === 1 ? "" : "s"}, ` +
+        `${totalChar} character voice${totalChar === 1 ? "" : "s"}. ` +
         "Editing a voice changes it for everyone who uses it, unless you make a copy; the previous version is kept for undo."),
       ...sections,
     );

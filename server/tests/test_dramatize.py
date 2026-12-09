@@ -2043,6 +2043,74 @@ async def test_series_volumes_are_always_analysed_in_order(aiohttp_client, tmp_p
     await c.post("/api/queue/s1/bottom", headers=AUTH)  # sent to the back, it still goes first: the earliest volume
     await current_is("s1")
 
+
+async def test_analysis_queue_defaults_to_series_order_and_resets_manual_when_empty(aiohttp_client, tmp_path, monkeypatch):
+    # Backwards compatibility: plain-list JSON loads with manual=False.
+    legacy = tmp_path / "legacy-q.json"
+    legacy.write_text('["x1", "x2"]', encoding="utf-8")
+    assert dz.BookQueue(legacy).saved_state() == (["x1", "x2"], False)
+
+    release = asyncio.Event()
+
+    async def blocking(self, *a, **k):
+        await release.wait()
+        return {**{key: [] for key in a[3]["properties"]}, "_usage": {}}
+
+    monkeypatch.setattr(dz.LocalLlm, "complete", blocking)
+    c = await aiohttp_client(make_app(make_cfg(tmp_path), specs=SPECS))
+
+    async def add(b, title):
+        assert (await c.post(f"/api/books/{b}", json={**book_payload(), "title": title, "analyze": True}, headers=AUTH)).status == 200
+
+    async def current_is(book):
+        for _ in range(100):
+            q = await (await c.get("/api/queue", headers=AUTH)).json()
+            if q["current"] and q["current"]["id"] == book:
+                return q
+            await asyncio.sleep(0.02)
+        raise AssertionError(f"{book} never started: {q}")
+
+    # Anchor a running standalone book first so all subsequent uploads sit in the waiting queue.
+    await add("anchor", "Anchor Book")
+    await current_is("anchor")
+
+    # Upload mixed series & standalones completely out of order.
+    for bid, title in (
+        ("solo_z", "Zebra Standalone"),
+        ("sw45", "Silent Witch, Vol. 4.5"),
+        ("sw10", "Silent Witch, Vol. 10"),
+        ("sw2", "Silent Witch, Vol. 2"),
+        ("bw21", "Bookworm: Part 2 Volume 1"),
+        ("bw12", "Bookworm: Part 1 Volume 2"),
+        ("sw1", "Silent Witch, Vol. 1"),
+        ("solo_a", "Alpha Standalone"),
+    ):
+        await add(bid, title)
+
+    q = await (await c.get("/api/queue", headers=AUTH)).json()
+    assert [b["id"] for b in q["queued"]] == [
+        "bw12", "bw21",
+        "sw1", "sw2", "sw45", "sw10",
+        "solo_a", "solo_z",
+    ]
+
+    # Manual reorder persists custom order (manual=True).
+    r = await c.put("/api/queue", json={"order": ["solo_z", "sw10"]}, headers=AUTH)
+    assert [b["id"] for b in (await r.json())["queued"]][:2] == ["solo_z", "sw10"]
+    assert c.server.app[dz.ANALYZER_KEY].queue.manual is True
+
+    # Drain the waiting queue empty -> manual resets to False.
+    for bid in list(c.server.app[dz.ANALYZER_KEY].queue.items):
+        assert (await c.delete(f"/api/queue/{bid}", headers=AUTH)).status == 200
+    assert c.server.app[dz.ANALYZER_KEY].queue.manual is False
+
+    # Future multi-book batch automatically sorts in series + volume order again!
+    for bid, title in (("n3", "New Saga, Vol. 3"), ("n1", "New Saga, Vol. 1"), ("n2", "New Saga, Vol. 2")):
+        await add(bid, title)
+    q2 = await (await c.get("/api/queue", headers=AUTH)).json()
+    assert [b["id"] for b in q2["queued"]] == ["n1", "n2", "n3"]
+    release.set()
+
 def test_labelling_prompt_shows_the_text_after_the_passage():
     paras = [f"Paragraph {i} \u201cLine {i}.\u201d" if i % 2 else f"Narration {i} " + "word " * 40 for i in range(30)]
     quotes = [[f"c0p{i}q0", i, *dz.quote_regions(p)[0]] for i, p in enumerate(paras) if dz.quote_regions(p)]

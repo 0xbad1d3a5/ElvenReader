@@ -2295,13 +2295,14 @@ async def describe_cast(llm: LocalLlm, session, book: dict, script: dict, max_ch
 
 
 class BookQueue:
-    """The books waiting for analysis, in order. It can be reordered (the Queue page) and is kept in a file, so
-    a restart resumes in the same order."""
+    """The books waiting for analysis, in order. Unless manually reordered on the Queue page (`manual=True`),
+    waiting books stay in canonical series + volume order; once the waiting queue drains empty, `manual` resets."""
 
     def __init__(self, path: Path | None = None):
         self.items: list[str] = []
         self.path = path
         self.current = None  # the book being analysed (saved first, so a restart resumes it first)
+        self.manual = False
         self._changed = asyncio.Event()
 
     def _save(self) -> None:
@@ -2309,15 +2310,36 @@ class BookQueue:
             return
         order = ([self.current] if self.current else []) + self.items
         try:
-            self.path.write_text(json.dumps({"order": order}), encoding="utf-8")
+            self.path.write_text(json.dumps({"order": order, "manual": self.manual}), encoding="utf-8")
         except OSError:
             pass
 
-    def saved_order(self) -> list[str]:
+    def saved_state(self) -> tuple[list[str], bool]:
+        """Return (saved_order, manual_flag); backwards-compatible with plain list or legacy dict JSON."""
+        if not self.path:
+            return [], False
         try:
-            return list(json.loads(self.path.read_text(encoding="utf-8")).get("order", [])) if self.path else []
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return []
+            return [], False
+        if isinstance(raw, list):
+            return [str(b) for b in raw if isinstance(b, str)], False
+        if isinstance(raw, dict):
+            order = raw.get("order", [])
+            return ([str(b) for b in order if isinstance(b, str)] if isinstance(order, list) else []), bool(raw.get("manual", False))
+        return [], False
+
+    def saved_order(self) -> list[str]:
+        return self.saved_state()[0]
+
+    def set_manual(self, manual: bool) -> None:
+        self.manual = bool(manual)
+        self._save()
+
+    def sort_waiting(self, sorter) -> None:
+        if len(self.items) > 1:
+            self.items = list(sorter(self.items))
+            self._save()
 
     async def put(self, book_id: str, before: str | None = None, at: int | None = None) -> None:
         if book_id not in self.items:
@@ -2335,6 +2357,8 @@ class BookQueue:
             self._changed.clear()
             await self._changed.wait()
         book_id = self.items.pop(0)
+        if not self.items:
+            self.manual = False
         self._save()
         return book_id
 
@@ -2345,13 +2369,17 @@ class BookQueue:
         if book_id not in self.items:
             return False
         self.items.remove(book_id)
+        if not self.items:
+            self.manual = False
         self._save()
         return True
 
-    def reorder(self, ids: list[str]) -> None:
+    def reorder(self, ids: list[str], *, manual: bool = True) -> None:
         """`ids` first, in that order; books not named keep their order after them."""
         wanted = [i for i in dict.fromkeys(ids) if i in self.items]
         self.items = wanted + [i for i in self.items if i not in wanted]
+        if manual and self.items:
+            self.manual = True
         self._save()
 
     def to_bottom(self, book_id: str) -> bool:
@@ -2359,6 +2387,7 @@ class BookQueue:
             return False
         self.items.remove(book_id)
         self.items.append(book_id)
+        self.manual = True
         self._save()
         return True
 
@@ -2480,10 +2509,14 @@ class Analyzer:
             s.update(status="queued", detail="waiting for the analyser")
             self.store.save_script(book_id, s)
         await self.queue.put(book_id, before=None if keep_order else self._later_volume(book_id))
+        if not keep_order and not self.queue.manual:
+            from .series import sort_books_by_series
+
+            self.queue.sort_waiting(lambda ids: sort_books_by_series(self.app, ids))
         # Volumes are analysed in order: a later volume of its series being analysed now steps aside (keeping
         # what it has done; it continues right after).
         if not keep_order and self.current and self._is_earlier(book_id, self.current):
-            self.analyse_now(book_id)
+            self.analyse_now(book_id, manual=False)
 
     def _volume(self, book_id: str) -> tuple[str, list[float]]:
         """(series, volume number) of a book; ("", []) when it has no series or no number."""
@@ -2676,21 +2709,12 @@ class Analyzer:
                 logger.warning("%s: could not choose base narrator (%s)", book_id, exc)
 
     def _narrator_pending_books(self) -> list[str]:
-        """Finished books that still need narrator-only pre-voicing: persisted custom order first,
-        then any newly eligible books most recently read/updated first."""
+        """Finished books that still need narrator-only pre-voicing: persisted manual order first,
+        then any remaining eligible books in canonical series + numerical volume order."""
+        from .series import sort_books_by_series
 
-        def last_heard(book_id: str) -> float:
-            s = self.store.script(book_id)
-            eb_mtime = 0.0
-            try:
-                eb_mtime = (self.store.dir(book_id) / "book.elvenbook").stat().st_mtime
-            except (OSError, ValueError):
-                pass
-            nv_upd = float((s.get("narrator_voiced") or {}).get("updated") or 0.0)
-            return max(eb_mtime, float(s.get("updated") or 0.0), nv_upd)
-
-        default_order = []
-        for book_id in sorted(self.store.ids(), key=last_heard, reverse=True):
+        eligible_ids = []
+        for book_id in self.store.ids():
             s = self.store.script(book_id)
             if s.get("status") != "done":
                 continue
@@ -2698,7 +2722,8 @@ class Analyzer:
             base_voice = (s.get("base_narrator") or {}).get("voice")
             if nv.get("complete") and (not base_voice or nv.get("voice") == base_voice):
                 continue
-            default_order.append(book_id)
+            eligible_ids.append(book_id)
+        default_order = sort_books_by_series(self.app, eligible_ids)
         if not self._narrator_order:
             return default_order
         eligible = set(default_order)
@@ -2991,18 +3016,19 @@ class Analyzer:
         self.job.cancel()
         return True
 
-    def analyse_now(self, book_id: str) -> bool:
+    def analyse_now(self, book_id: str, *, manual: bool = True) -> bool:
         """Analyse a waiting book right away: the current one stops (keeping what it has done) and goes next.
         Not when the current one is an earlier volume of its series (volumes go in order): it goes next instead."""
         if book_id not in self.queue.items:
             return False
-        self.queue.reorder([book_id])
+        self.queue.reorder([book_id], manual=manual)
         if not (self.current and self._is_earlier(self.current, book_id)):
             self._set_aside("next")
         return True
 
     def send_to_bottom(self, book_id: str) -> bool:
         if book_id == self.current:
+            self.queue.set_manual(True)
             return self._set_aside("bottom")
         return self.queue.to_bottom(book_id)
 
@@ -4785,12 +4811,15 @@ def setup(app: web.Application) -> None:
                 waiting[d.name] = s
             elif s and s.get("status") == "casting":  # automatic casting cut short by a restart: carry on
                 analyzer._spawn_cast(d.name, s.get("auto_cast_engine") or cfg.voice_design_engine)
-        saved = [b for b in analyzer.queue.saved_order() if b in waiting]
+        saved_all, was_manual = analyzer.queue.saved_state()
+        saved = [b for b in saved_all if b in waiting]
         for book_id in saved + [b for b in waiting if b not in saved]:
             s = waiting[book_id]
             s["status"] = "none"
             store.save_script(book_id, s)
             await analyzer.enqueue(book_id, keep_order=book_id in saved)
+        if was_manual and (analyzer.queue.items or analyzer.current):
+            analyzer.queue.set_manual(True)
         yield
         for t in app[CAST_TASKS_KEY]:
             t.cancel()

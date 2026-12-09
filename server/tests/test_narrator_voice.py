@@ -730,3 +730,68 @@ async def test_voice_book_narrator_batch_handles_zero_frame_wav_item(aiohttp_ser
         res2 = await narrator_voice.voice_book_narrator(app, session, BOOK_ID, remote_batch_size=64)
     assert res2["complete"] is True and res2["added"] == 0 and batch_calls == 1
 
+
+async def test_narrator_queue_defaults_to_series_order_and_respects_manual_order(aiohttp_client, tmp_path):
+    from elvenreader_server.dramatize import ANALYZER_KEY
+
+    add_narrator_voices(tmp_path)
+    cfg = make_cfg(tmp_path, default_voice="story", tts_remote_url="http://127.0.0.1:9/v1")
+    app = make_app(cfg, specs={"fake": FAKE_ENGINE})
+    store = app[DRAMA_STORE_KEY]
+
+    # Pause narrator backfill with a queued analysis book so we inspect exact queue ordering cleanly.
+    store.save_book("b_llm", {**BOOK, "title": "Queued Analysis"})
+    store.save_script("b_llm", {
+        "status": "queued", "progress": 0.0, "detail": "", "model": "",
+        "characters": {}, "lines": {}, "corrections": {}, "chunks_done": [], "narration": [],
+    })
+    analyzer = app[ANALYZER_KEY]
+    analyzer.queue.items.append("b_llm")
+
+    # Add done books with deliberately scrambled updated timestamps and titles.
+    books_meta = [
+        ("solo_z", "Zebra Novel", 9000),
+        ("sw45", "Silent Witch, Vol. 4.5", 8000),
+        ("sw10", "Silent Witch, Vol. 10", 7000),
+        ("sw2", "Silent Witch, Vol. 2", 6000),
+        ("bw21", "Bookworm: Part 2 Volume 1", 5000),
+        ("bw12", "Bookworm: Part 1 Volume 2", 4000),
+        ("sw1", "Silent Witch, Vol. 1", 3000),
+        ("solo_a", "Alpha Novel", 2000),
+    ]
+    for bid, title, upd in books_meta:
+        store.save_book(bid, {**BOOK, "title": title})
+        store.save_script(bid, {
+            "status": "done", "progress": 1.0, "detail": "", "model": "",
+            "characters": {"hero": {"name": "Hero", "gender": "male", "role": "main"}},
+            "lines": {}, "corrections": {}, "chunks_done": [], "narration": [],
+            "base_narrator": {"voice": "story", "gender": "male", "mc": "hero"},
+            "updated": upd,
+        })
+
+    # Default narrator queue (no narrator-queue.json) sorts strictly by series + numerical volume, then standalones.
+    assert analyzer._narrator_pending_books() == [
+        "bw12", "bw21",
+        "sw1", "sw2", "sw45", "sw10",
+        "solo_a", "solo_z",
+    ]
+
+    # Manual reorder via PUT /api/queue/narrator is preserved, and any newly added books append in series order.
+    client = await aiohttp_client(app)
+    r = await client.put("/api/queue/narrator", json={"order": ["solo_z", "bw21"]}, headers=AUTH)
+    assert r.status == 200
+    assert [b["id"] for b in (await r.json())["narrator_queued"]][:2] == ["solo_z", "bw21"]
+
+    for bid, title in (("ov3", "Overlord, Vol. 3"), ("ov1", "Overlord, Vol. 1")):
+        store.save_book(bid, {**BOOK, "title": title})
+        store.save_script(bid, {
+            "status": "done", "progress": 1.0, "detail": "", "model": "",
+            "characters": {"hero": {"name": "Hero", "gender": "male", "role": "main"}},
+            "lines": {}, "corrections": {}, "chunks_done": [], "narration": [],
+            "base_narrator": {"voice": "story", "gender": "male", "mc": "hero"},
+        })
+    pending_after = analyzer._narrator_pending_books()
+    assert pending_after[:2] == ["solo_z", "bw21"]
+    assert pending_after[-2:] == ["ov1", "ov3"]
+
+
