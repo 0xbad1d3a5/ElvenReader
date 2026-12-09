@@ -568,3 +568,71 @@ async def test_patch_base_narrator_sets_user_flag_queues_and_replaces_base_clips
             slot = index[f"{seg['id']}:base"]
             assert slot["voice"] == "story" and slot["engine"] == "omnivoice-batch"
             assert z.read(slot["entry"]).startswith(b"OggS-NEW-")
+
+
+async def test_narrator_queue_reorder_persistence_and_preemption(aiohttp_client, tmp_path):
+    from elvenreader_server.dramatize import ANALYZER_KEY, Analyzer, LocalLlm
+
+    add_narrator_voices(tmp_path)
+    # Point tts_remote_url at an unreachable local port so Analyzer keeps narrator_queued visible without
+    # completing instantaneously, while we also test explicit preemption & text-analysis priority.
+    cfg = make_cfg(tmp_path, default_voice="story", tts_remote_url="http://127.0.0.1:9/v1")
+    app = make_app(cfg, specs={"fake": FAKE_ENGINE})
+    store = app[DRAMA_STORE_KEY]
+    for idx, bid in enumerate(("b1", "b2", "b3")):
+        store.save_book(bid, {**BOOK, "title": f"Book {idx + 1}"})
+        store.save_script(bid, {
+            "status": "done", "progress": 1.0, "detail": "", "model": "",
+            "characters": {"hero": {"name": "Hero", "gender": "male", "role": "main"}},
+            "lines": {}, "corrections": {}, "chunks_done": [], "narration": [],
+            "base_narrator": {"voice": "story", "gender": "male", "mc": "hero"},
+            "updated": 1000 + idx,
+        })
+    # Keep a text-analysis book queued so narrator backfill stays paused while we test reorder APIs!
+    store.save_book("b_llm", {**BOOK, "title": "Queued Analysis"})
+    store.save_script("b_llm", {
+        "status": "queued", "progress": 0.0, "detail": "", "model": "",
+        "characters": {}, "lines": {}, "corrections": {}, "chunks_done": [], "narration": [],
+    })
+    analyzer = app[ANALYZER_KEY]
+    analyzer.queue.items.append("b_llm")
+
+    client = await aiohttp_client(app)
+
+    # Non-admin user cannot PUT /api/queue/narrator (403).
+    reader = await (await client.post("/api/users", json={"name": "Reader"}, headers=AUTH)).json()
+    reader_auth = {"Authorization": f"Bearer {reader['token']}"}
+    assert (await client.put("/api/queue/narrator", json={"order": ["b1", "b2", "b3"]}, headers=reader_auth)).status == 403
+
+    # PUT /api/queue/narrator sets custom order and persists to narrator-queue.json.
+    r = await client.put("/api/queue/narrator", json={"order": ["b1", "b3", "b2"]}, headers=AUTH)
+    assert r.status == 200
+    q = await r.json()
+    assert [b["id"] for b in q["narrator_queued"]] == ["b1", "b3", "b2"]
+    saved = json.loads((tmp_path / "narrator-queue.json").read_text(encoding="utf-8"))
+    assert saved["order"] == ["b1", "b3", "b2"]
+
+    # POST /api/queue/narrator/{book}/now moves book to front; /bottom moves to end.
+    q_now = await (await client.post("/api/queue/narrator/b2/now", headers=AUTH)).json()
+    assert [b["id"] for b in q_now["narrator_queued"]] == ["b2", "b1", "b3"]
+    q_bot = await (await client.post("/api/queue/narrator/b2/bottom", headers=AUTH)).json()
+    assert [b["id"] for b in q_bot["narrator_queued"]] == ["b1", "b3", "b2"]
+    assert (await client.post("/api/queue/narrator/nope/now", headers=AUTH)).status == 404
+    assert (await client.post("/api/queue/narrator/nope/bottom", headers=AUTH)).status == 404
+    assert (await client.put("/api/queue/narrator", json={"order": "bad"}, headers=AUTH)).status == 400
+
+    # Persistence across Analyzer reload: fresh Analyzer loads exact saved order.
+    fresh_analyzer = Analyzer(app, store, LocalLlm(cfg))
+    assert fresh_analyzer._narrator_pending_books() == ["b1", "b3", "b2"]
+
+    # Preemption: if b1 is currently running as narrator_current, narrator_now("b3") flags preempt & puts b3 first;
+    # narrator_bottom("b1") also flags preempt & puts b1 last.
+    fresh_analyzer.narrator_current = {"id": "b1", "kind": "narrator_voice"}
+    assert fresh_analyzer.narrator_now("b3") is True
+    assert fresh_analyzer._narrator_preempt is True
+    assert fresh_analyzer._narrator_pending_books()[0] == "b3"
+    fresh_analyzer._narrator_preempt = False
+    fresh_analyzer.narrator_current = {"id": "b3", "kind": "narrator_voice"}
+    assert fresh_analyzer.narrator_bottom("b3") is True
+    assert fresh_analyzer._narrator_preempt is True
+    assert fresh_analyzer._narrator_pending_books()[-1] == "b3"

@@ -21,6 +21,7 @@ from aiohttp import web
 
 _BOOK = re.compile(r"^/api/books/([A-Za-z0-9_-]+)(/.*)?$")
 _VOICE = re.compile(r"^/api/voices/([A-Za-z0-9_-]+)(/.*)?$")
+_QUEUE_NARRATOR = re.compile(r"^/api/queue/narrator/([A-Za-z0-9_-]+)(/.*)?$")
 _QUEUE_BOOK = re.compile(r"^/api/queue/([A-Za-z0-9_-]+)(/.*)?$")
 # Changes anyone may make: hearing speech, their own bookmarks and reports, what a device saw.
 _ANYONE = {"/api/tts", "/api/client-log", "/api/activity", "/api/transcribe", "/api/library/import"}
@@ -127,7 +128,7 @@ def _unseen(request: web.Request) -> web.Response | None:
     from .dramatize import DRAMA_STORE_KEY
 
     path, method = request.path, request.method
-    m = _BOOK.match(path) or _QUEUE_BOOK.match(path)
+    m = _BOOK.match(path) or _QUEUE_NARRATOR.match(path) or (None if path == "/api/queue/narrator" else _QUEUE_BOOK.match(path))
     books = [m.group(1)] if m else [b for b in request.query.get("ids", "").split(",") if b] if path == "/api/covers" else []
     for book in books:
         if can_see(request, book):
@@ -168,6 +169,8 @@ def check(request: web.Request) -> web.Response | None:
         return None if can_voice(request, m.group(1)) else forbidden("That voice is also used in books that aren't yours")
     if path.startswith("/api/pronunciations"):
         return None  # checked by the handler (the entry's book or series)
-    if (m := _QUEUE_BOOK.match(path)) and method in ("DELETE", "POST"):
+    if (m := _QUEUE_NARRATOR.match(path)) and method == "POST":
+        return None if can_book(request, m.group(1)) else forbidden("You can only change books you added")
+    if path != "/api/queue/narrator" and (m := _QUEUE_BOOK.match(path)) and method in ("DELETE", "POST"):
         return None if can_book(request, m.group(1)) else forbidden("You can only change books you added")
     return forbidden("Only the admin can change this")

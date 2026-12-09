@@ -2388,11 +2388,67 @@ class Analyzer:
         # Current narrator-only pre-voicing job (narrator_voice.py), for /api/queue.
         self.narrator_current: dict | None = None
         self._narrator_wake = asyncio.Event()
+        self._narrator_preempt = False
+        self.narrator_queue_path = Path(store.root).parent / "narrator-queue.json"
+        self._narrator_order: list[str] = self._load_narrator_order()
+
+    def _load_narrator_order(self) -> list[str]:
+        try:
+            if self.narrator_queue_path.exists():
+                raw = json.loads(self.narrator_queue_path.read_text(encoding="utf-8"))
+                order = raw.get("order") if isinstance(raw, dict) else None
+                if isinstance(order, list):
+                    return [str(b) for b in dict.fromkeys(order) if isinstance(b, str) and b]
+        except (OSError, ValueError):
+            pass
+        return []
+
+    def _save_narrator_order(self) -> None:
+        try:
+            tmp = self.narrator_queue_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"order": self._narrator_order}), encoding="utf-8")
+            tmp.replace(self.narrator_queue_path)
+        except OSError:
+            pass
 
     def wake_narrator(self) -> None:
         """Wake the idle analyzer loop so newly requested narrator re-voicing starts right away
         (once the text-analysis queue is empty)."""
         self._narrator_wake.set()
+
+    def reorder_narrator(self, order: list[str]) -> None:
+        """Put `order` first in the waiting narrator-voicing queue; other pending books follow."""
+        pending = self._narrator_pending_books()
+        active_id = self.narrator_current["id"] if self.narrator_current else None
+        waiting = [b for b in pending if b != active_id]
+        front = [b for b in dict.fromkeys(order) if b in waiting]
+        rest = [b for b in waiting if b not in front]
+        self._narrator_order = ([active_id] if active_id and active_id in pending else []) + front + rest
+        self._save_narrator_order()
+
+    def narrator_now(self, book_id: str) -> bool:
+        """Move `book_id` to the front of the narrator-voicing queue; yields a different running narrator job
+        after its current batch so `book_id` runs next (text analysis still completes first)."""
+        pending = self._narrator_pending_books()
+        if book_id not in pending:
+            return False
+        self._narrator_order = [book_id] + [b for b in pending if b != book_id]
+        self._save_narrator_order()
+        if self.narrator_current and self.narrator_current.get("id") != book_id:
+            self._narrator_preempt = True
+        self.wake_narrator()
+        return True
+
+    def narrator_bottom(self, book_id: str) -> bool:
+        """Move `book_id` to the end of the narrator-voicing queue; yields it if it is currently running."""
+        pending = self._narrator_pending_books()
+        if book_id not in pending:
+            return False
+        self._narrator_order = [b for b in pending if b != book_id] + [book_id]
+        self._save_narrator_order()
+        if self.narrator_current and self.narrator_current.get("id") == book_id:
+            self._narrator_preempt = True
+        return True
 
     def start(self) -> None:
         from .app import ENGINES_KEY
@@ -2620,7 +2676,8 @@ class Analyzer:
                 logger.warning("%s: could not choose base narrator (%s)", book_id, exc)
 
     def _narrator_pending_books(self) -> list[str]:
-        """Finished books that still need narrator-only pre-voicing, most recently read/updated first."""
+        """Finished books that still need narrator-only pre-voicing: persisted custom order first,
+        then any newly eligible books most recently read/updated first."""
 
         def last_heard(book_id: str) -> float:
             s = self.store.script(book_id)
@@ -2632,7 +2689,7 @@ class Analyzer:
             nv_upd = float((s.get("narrator_voiced") or {}).get("updated") or 0.0)
             return max(eb_mtime, float(s.get("updated") or 0.0), nv_upd)
 
-        pending = []
+        default_order = []
         for book_id in sorted(self.store.ids(), key=last_heard, reverse=True):
             s = self.store.script(book_id)
             if s.get("status") != "done":
@@ -2641,12 +2698,21 @@ class Analyzer:
             base_voice = (s.get("base_narrator") or {}).get("voice")
             if nv.get("complete") and (not base_voice or nv.get("voice") == base_voice):
                 continue
-            pending.append(book_id)
-        return pending
+            default_order.append(book_id)
+        if not self._narrator_order:
+            return default_order
+        eligible = set(default_order)
+        kept = [b for b in self._narrator_order if b in eligible]
+        if len(kept) != len(self._narrator_order):
+            self._narrator_order = kept
+            self._save_narrator_order()
+        kept_set = set(kept)
+        return kept + [b for b in default_order if b not in kept_set]
 
     async def _backfill_narrator_audio(self, session) -> None:
         """Pre-voice narrator-only reads (.base.opus) via remote OmniVoice once the LLM queue is empty.
-        Yields immediately if a new book enters the analysis queue so 170HX doesn't thrash between models."""
+        Yields immediately if a new book enters the analysis queue (strict priority) or if the user
+        reorders the narrator queue via now/bottom."""
         from .app import VOICES_KEY
         from .narrator_voice import ensure_base_narrator, remote_tts_url, voice_book_narrator
 
@@ -2658,6 +2724,7 @@ class Analyzer:
             if not pending:
                 return
             book_id = pending[0]
+            self._narrator_preempt = False
             summary = self.store.summary(book_id) or {}
             base_info = ensure_base_narrator(self.app, book_id, save=True)
             vid = base_info.get("voice") or ""
@@ -2692,13 +2759,20 @@ class Analyzer:
             try:
                 res = await voice_book_narrator(
                     self.app, session, book_id,
-                    should_yield=lambda: not self.queue.empty(),
+                    should_yield=lambda: (not self.queue.empty()) or self._narrator_preempt,
                     on_progress=_progress,
                     on_failure=_failure,
                 )
                 logger.info("%s: narrator pre-voicing %s", book_id, res)
-                if res.get("error") or res.get("skipped") or res.get("yielded"):
+                if res.get("complete") and book_id in self._narrator_order:
+                    self._narrator_order = [b for b in self._narrator_order if b != book_id]
+                    self._save_narrator_order()
+                if res.get("error") or res.get("skipped"):
                     return
+                if res.get("yielded"):
+                    if not self.queue.empty():
+                        return
+                    continue  # preempted by narrator now/bottom: immediately pick new pending[0]
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001
@@ -3794,6 +3868,33 @@ async def queue_delete(request: web.Request) -> web.Response:
     return _queue_answer(request)
 
 
+async def queue_narrator_put(request: web.Request) -> web.Response:
+    """PUT /api/queue/narrator {"order": [book ids]}: reorder waiting narrator-voicing jobs."""
+    body = await request.json() if request.can_read_body else {}
+    order = body.get("order") if isinstance(body, dict) else None
+    if not isinstance(order, list) or not all(isinstance(b, str) for b in order):
+        return web.json_response({"error": 'Send {"order": [book ids]}'}, status=400)
+    request.app[ANALYZER_KEY].reorder_narrator(order)
+    return _queue_answer(request)
+
+
+async def queue_narrator_now(request: web.Request) -> web.Response:
+    """POST /api/queue/narrator/{book}/now: move book to the front of narrator-voicing (preempting another
+    running narrator job after its current batch; text analysis still completes first)."""
+    if not request.app[ANALYZER_KEY].narrator_now(request.match_info["book"]):
+        return web.json_response({"error": "That book isn't waiting for narrator voicing"}, status=404)
+    await asyncio.sleep(0.05)
+    return _queue_answer(request)
+
+
+async def queue_narrator_bottom(request: web.Request) -> web.Response:
+    """POST /api/queue/narrator/{book}/bottom: move book to the end of narrator-voicing (yielding if running)."""
+    if not request.app[ANALYZER_KEY].narrator_bottom(request.match_info["book"]):
+        return web.json_response({"error": "That book isn't in the narrator queue"}, status=404)
+    await asyncio.sleep(0.05)
+    return _queue_answer(request)
+
+
 async def list_books(request: web.Request) -> web.Response:
     from . import bookmark
     from .permissions import can_book, hidden_books
@@ -4700,6 +4801,9 @@ def setup(app: web.Application) -> None:
     r.add_get("/api/gpu", gpu_status)
     r.add_get("/api/queue", queue_get)
     r.add_put("/api/queue", queue_put)
+    r.add_put("/api/queue/narrator", queue_narrator_put)
+    r.add_post("/api/queue/narrator/{book}/now", queue_narrator_now)
+    r.add_post("/api/queue/narrator/{book}/bottom", queue_narrator_bottom)
     r.add_delete("/api/queue/{book}", queue_delete)
     r.add_post("/api/queue/{book}/now", queue_now)
     r.add_post("/api/queue/{book}/bottom", queue_bottom)

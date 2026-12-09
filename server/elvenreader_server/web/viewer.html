@@ -1599,58 +1599,80 @@ async function queueView() {
     paint(b, el);
     return el;
   };
-  async function send(order) {
+  async function send(path, order) {
     clearTimeout(timer);
-    try { render((await api("PUT", "/api/queue", { order })).data); } catch (e) { alert(e.message); refresh(); }
+    try { render((await api("PUT", path, { order })).data); } catch (e) { alert(e.message); refresh(); }
   }
   async function post(path) {
     clearTimeout(timer);
     try { render((await api("POST", path)).data); } catch (e) { alert(e.message); refresh(); }
   }
-  const toBottom = (b, current) => h("button", { class: "iconbtn", title: "Send to the bottom of the queue" +
-    (current ? " (it stops now and continues where it stopped when its turn comes)" : ""),
-    onclick: () => post(`/api/queue/${b.id}/bottom`) }, "\u2913");
+  const toBottom = (path, current) => h("button", { class: "iconbtn", title: "Send to the bottom of the queue" +
+    (current ? " (it stops after its current batch/step and continues where it stopped when its turn comes)" : ""),
+    onclick: () => post(path) }, "\u2913");
   function render(q) {
     const nvQueued = q.narrator_queued || [];
     paint = coverSheet([...(q.current ? [q.current] : []), ...q.queued, ...q.casting, ...nvQueued], 120);
     const el = $("#queue");
-    const ids = q.queued.map(b => b.id);
-    const move = (from, to) => { const o = ids.slice(); o.splice(to, 0, o.splice(from, 1)[0]); send(o); };
-    const row = (b, i) => {
+    const cur = q.current;
+    const isNarratorJob = cur && cur.kind === "narrator_voice";
+    const makeRow = (kind, ids, putPath, opts) => (b, i) => {
+      const move = (from, to) => { const o = ids.slice(); o.splice(to, 0, o.splice(from, 1)[0]); send(putPath, o); };
       const r = h("div", { class: "qrow", draggable: "true", "data-id": b.id },
         h("span", { class: "qhandle", title: "Drag to reorder" }, "\u2817"),
         h("span", { class: "qpos" }, String(i + 1)), cover(b),
         h("div", { class: "qinfo" },
           h("a", { href: `/books/${b.id}`, class: "qtitle" }, b.title),
-          h("div", { class: "small muted" }, [b.series && b.series !== b.title ? b.series : null, `${(b.words || 0).toLocaleString()} words`,
-            `about ${minutes(b.words)} min`, b.lines ? `${b.lines} lines done` : null].filter(Boolean).join(" \u00b7 "))),
+          h("div", { class: "small muted" }, opts.subtitle(b))),
         h("span", { class: "grow" }),
         h("span", { class: "qbtns" },
-        h("button", { class: "iconbtn", title: q.current
-            ? `Analyse it now: \u201c${q.current.title}\u201d stops, keeps its progress and goes next`
-            : "Analyse it now", onclick: () => post(`/api/queue/${b.id}/now`) }, "\u25B6\uFE0E"),
-        h("button", { class: "iconbtn", title: "Analyse it next", disabled: i === 0, onclick: () => move(i, 0) }, "\u2912"),
-        h("button", { class: "iconbtn", title: "Move up", disabled: i === 0, onclick: () => move(i, i - 1) }, "\u2191"),
-        h("button", { class: "iconbtn", title: "Move down", disabled: i === ids.length - 1, onclick: () => move(i, i + 1) }, "\u2193"),
-        toBottom(b),
-        h("button", { class: "iconbtn", title: "Take it out of the queue (what's done is kept; \u201cContinue analysis\u201d in the library puts it back)",
-          onclick: async () => {
-            if (!confirm(`Take \u201c${b.title}\u201d out of the analysis queue?`)) return;
-            try { render((await api("DELETE", `/api/queue/${b.id}`)).data); } catch (e) { alert(e.message); }
-          } }, "\u2715")));
-      r.addEventListener("dragstart", (e) => { dragging = b.id; r.classList.add("drag"); e.dataTransfer.effectAllowed = "move"; });
+          h("button", { class: "iconbtn", title: opts.nowTitle(b), onclick: () => post(opts.nowPath(b)) }, "\u25B6\uFE0E"),
+          h("button", { class: "iconbtn", title: opts.topTitle, disabled: i === 0, onclick: () => move(i, 0) }, "\u2912"),
+          h("button", { class: "iconbtn", title: "Move up", disabled: i === 0, onclick: () => move(i, i - 1) }, "\u2191"),
+          h("button", { class: "iconbtn", title: "Move down", disabled: i === ids.length - 1, onclick: () => move(i, i + 1) }, "\u2193"),
+          toBottom(opts.bottomPath(b), false),
+          opts.deleteBtn ? opts.deleteBtn(b) : null));
+      r.addEventListener("dragstart", (e) => { dragging = { kind, id: b.id }; r.classList.add("drag"); e.dataTransfer.effectAllowed = "move"; });
       r.addEventListener("dragend", () => { dragging = null; r.classList.remove("drag"); refreshSoon(); });
-      r.addEventListener("dragover", (e) => { if (dragging && dragging !== b.id) { e.preventDefault(); r.classList.add("over"); } });
+      r.addEventListener("dragover", (e) => { if (dragging && dragging.kind === kind && dragging.id !== b.id) { e.preventDefault(); r.classList.add("over"); } });
       r.addEventListener("dragleave", () => r.classList.remove("over"));
       r.addEventListener("drop", (e) => {
         e.preventDefault(); r.classList.remove("over");
-        if (!dragging || dragging === b.id) return;
-        move(ids.indexOf(dragging), ids.indexOf(b.id));
+        if (!dragging || dragging.kind !== kind || dragging.id === b.id) return;
+        move(ids.indexOf(dragging.id), ids.indexOf(b.id));
       });
       return r;
     };
-    const cur = q.current;
-    const isNarratorJob = cur && cur.kind === "narrator_voice";
+    const ids = q.queued.map(b => b.id);
+    const row = makeRow("analysis", ids, "/api/queue", {
+      subtitle: (b) => [b.series && b.series !== b.title ? b.series : null, `${(b.words || 0).toLocaleString()} words`,
+        `about ${minutes(b.words)} min`, b.lines ? `${b.lines} lines done` : null].filter(Boolean).join(" \u00b7 "),
+      nowPath: (b) => `/api/queue/${b.id}/now`,
+      bottomPath: (b) => `/api/queue/${b.id}/bottom`,
+      nowTitle: () => cur && !isNarratorJob
+        ? `Analyse it now: \u201c${cur.title}\u201d stops, keeps its progress and goes next`
+        : "Analyse it now",
+      topTitle: "Analyse it next",
+      deleteBtn: (b) => h("button", { class: "iconbtn", title: "Take it out of the queue (what's done is kept; \u201cContinue analysis\u201d in the library puts it back)",
+        onclick: async () => {
+          if (!confirm(`Take \u201c${b.title}\u201d out of the analysis queue?`)) return;
+          try { render((await api("DELETE", `/api/queue/${b.id}`)).data); } catch (e) { alert(e.message); }
+        } }, "\u2715"),
+    });
+    const nvIds = nvQueued.map(b => b.id);
+    const nvRow = makeRow("narrator", nvIds, "/api/queue/narrator", {
+      subtitle: (b) => [
+        b.series && b.series !== b.title ? b.series : null,
+        b.voice_name || b.voice || null,
+        b.voiced && b.segments ? `${b.voiced} / ${b.segments} passages done` : null,
+      ].filter(Boolean).join(" \u00b7 "),
+      nowPath: (b) => `/api/queue/narrator/${b.id}/now`,
+      bottomPath: (b) => `/api/queue/narrator/${b.id}/bottom`,
+      nowTitle: () => isNarratorJob
+        ? `Voice it now: \u201c${cur.title}\u201d yields after its current batch and goes next`
+        : "Move to the front of narrator-only audio (runs once text analysis finishes)",
+      topTitle: "Voice it next",
+    });
     el.replaceChildren(...[
       h("h3", {}, "Running now"),
       cur ? h("div", { class: "qrow now" }, cover(cur),
@@ -1666,7 +1688,8 @@ async function queueView() {
               ? `${cur.failed} failed request${cur.failed === 1 ? "" : "s"} (tried again; the last ${duration(cur.last_failure_ago_s)} ago` +
                 `${cur.last_failure ? ": " + cur.last_failure.slice(0, 120) : ""})`
               : "no failed requests")) : null),
-        !isNarratorJob && q.queued.length ? h("span", { class: "qbtns" }, toBottom(cur, true)) : null)
+        !isNarratorJob && q.queued.length ? h("span", { class: "qbtns" }, toBottom(`/api/queue/${cur.id}/bottom`, true))
+          : isNarratorJob && nvQueued.length ? h("span", { class: "qbtns" }, toBottom(`/api/queue/narrator/${cur.id}/bottom`, true)) : null)
         : h("p", { class: "small muted" }, "Nothing."),
       h("h3", {}, `Next up \u2014 text analysis (${q.queued.length})`),
       q.queued.length ? h("div", {}, ...q.queued.map(row)) : h("p", { class: "small muted" }, "Nothing is waiting. Add books from the library."),
@@ -1678,16 +1701,10 @@ async function queueView() {
       ...q.casting.map(b => h("div", { class: "qrow" }, cover(b), h("div", { class: "qinfo" },
         h("a", { href: `/books/${b.id}`, class: "qtitle" }, b.title), h("div", { class: "small muted" }, b.detail || "")))),
       nvQueued.length ? h("h3", {}, `Narrator-only audio queue (${nvQueued.length})`) : null,
-      nvQueued.length ? h("p", { class: "small muted" }, "Runs automatically once text analysis finishes (yields if a new book is queued for analysis).") : null,
-      ...nvQueued.map((b, i) => h("div", { class: "qrow" },
-        h("span", { class: "qpos" }, String(i + 1)), cover(b),
-        h("div", { class: "qinfo" },
-          h("a", { href: `/books/${b.id}`, class: "qtitle" }, b.title),
-          h("div", { class: "small muted" }, [
-            b.series && b.series !== b.title ? b.series : null,
-            b.voice_name || b.voice || null,
-            b.voiced && b.segments ? `${b.voiced} / ${b.segments} passages done` : null,
-          ].filter(Boolean).join(" \u00b7 ")))))].filter(Boolean));
+      nvQueued.length ? h("p", { class: "small muted" },
+        "Runs automatically once text analysis finishes (yields if a new book is queued for analysis). " +
+        "Drag a book, or use \u25B6\uFE0E \u2912 \u2191 \u2193 \u2913, to reorder.") : null,
+      ...(nvQueued.length ? [h("div", {}, ...nvQueued.map(nvRow))] : [])].filter(Boolean));
     refreshSoon();
   }
   function refreshSoon() { clearTimeout(timer); timer = setTimeout(refresh, 5000); }
