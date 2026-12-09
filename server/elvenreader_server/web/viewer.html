@@ -9,14 +9,24 @@
 <meta name="referrer" content="no-referrer">
 <title>ElvenReader books</title>
 <style>
-  :root { --bg:#fafafa; --fg:#1d1d1f; --muted:#6b6b70; --line:#e2e2e6; --accent:#3557d6; --card:#fff; --hl:#fff3b0; }
+  :root { color-scheme:light; --bg:#fafafa; --fg:#1d1d1f; --muted:#6b6b70; --line:#e2e2e6; --accent:#3557d6; --card:#fff; --hl:#fff3b0; }
   @media (prefers-color-scheme: dark) {
-    :root { --bg:#141416; --fg:#e7e7ea; --muted:#9a9aa2; --line:#2c2c31; --accent:#7d9bff; --card:#1d1d21; --hl:#4a4320; }
+    :root { color-scheme:dark; --bg:#141416; --fg:#e7e7ea; --muted:#9a9aa2; --line:#2c2c31; --accent:#7d9bff; --card:#1d1d21; --hl:#4a4320; }
   }
   * { box-sizing: border-box; }
   body { margin:0; font:15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--fg); }
   a { color:var(--accent); text-decoration:none; }
   button, select, input { font:inherit; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:6px; padding:4px 8px; }
+  input[type="checkbox"] { appearance:none; -webkit-appearance:none; width:16px !important; height:16px !important; padding:0; margin:0;
+    flex:none; border-radius:4px; border:1.5px solid var(--muted); background:var(--bg); display:inline-grid; place-content:center;
+    cursor:pointer; vertical-align:middle; transition:background .12s, border-color .12s; }
+  input[type="checkbox"]:hover { border-color:var(--accent); }
+  input[type="checkbox"]:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  input[type="checkbox"]:checked { background:var(--accent); border-color:var(--accent); }
+  input[type="checkbox"]:checked::after { content:""; width:5px; height:9px; border:solid #fff; border-width:0 2px 2px 0;
+    transform:rotate(45deg) translate(-0.5px, -1px); }
+  input[type="checkbox"]:disabled { opacity:.45; cursor:not-allowed; }
+  label.chk { display:inline-flex; align-items:center; gap:6px; margin-top:8px; cursor:pointer; user-select:none; }
   button { cursor:pointer; } button:hover { border-color:var(--accent); }
   button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
   button:disabled:not(.loading), button.is-disabled { opacity:.45; cursor:not-allowed; }
@@ -175,6 +185,14 @@
   .userlinks .ulink input { flex:1; min-width:0; font-family:ui-monospace, monospace; font-size:12px; }
   .userlinks .qr { width:180px; height:180px; background:#fff; border-radius:6px; padding:4px; }
   .userlinks .qr svg { width:100%; height:100%; }
+  .permwrap { overflow-x:auto; margin-top:6px; }
+  .permtable { width:100%; border-collapse:collapse; font-size:13.5px; min-width:520px; }
+  .permtable th { text-align:left; font-weight:600; font-size:12px; color:var(--muted); padding:4px 10px 6px 0; border-bottom:1px solid var(--line); white-space:nowrap; }
+  .permtable td { padding:6px 10px 6px 0; border-bottom:1px solid var(--line); vertical-align:top; }
+  .permtable tr:last-child td { border-bottom:0; }
+  .permtable td:first-child { font-weight:500; }
+  .permtable th:last-child, .permtable td:last-child { padding-right:0; }
+  .permtable td.no { color:var(--muted); }
   .serieslist ol { margin:6px 0 0; padding-left:22px; }
   .vollist .volrow { display:flex; gap:12px; padding:3px 0; border-bottom:1px solid var(--line); font-size:14px; }
   .vollist .volrow .vn { flex:0 0 8.5em; color:var(--muted); white-space:nowrap; }
@@ -1941,10 +1959,31 @@ async function usersView() {
             call("DELETE", `/api/users/${u.id}`) }, "Delete")),
       h("div", { class: "userlinks" }, ...u.links.map(linkRow)));
   }
+  const PERMISSIONS = [
+    ["Books visible & readable", "All (incl. testers')", "Own + Site library", "Own only"],
+    ["Playback, bookmarks & reports", "All", "Visible books", "Own only"],
+    ["Add / upload books", "Yes", "Yes", "No"],
+    ["Edit book (speakers, cast, narrator, base narrator, delete)", "Any", "Own only", "Own only"],
+    ["Edit / design character voices", "Any", "Own-book voices", "Own-book voices"],
+    ["Delete voices & Voices page", "Yes", "No", "No"],
+    ["Pronunciations", "All / global", "Own books & series", "Own books & series"],
+    ["Analysis & narrator queue", "Full control", "Own books only", "Own books only"],
+    ["Series page (site-wide)", "Yes", "No", "No"],
+    ["Site settings & Users", "Yes", "No", "No"],
+  ];
+  const permCard = () => h("div", { class: "sr" },
+    h("h3", {}, "Permissions"),
+    h("div", { class: "permwrap" },
+      h("table", { class: "permtable" },
+        h("thead", {}, h("tr", {},
+          h("th", {}, "Permission"), h("th", {}, "Admin"), h("th", {}, "User"), h("th", {}, "Tester"))),
+        h("tbody", {}, ...PERMISSIONS.map(([label, ...vals]) => h("tr", {},
+          h("td", {}, label),
+          ...vals.map(v => h("td", { class: v === "No" ? "no" : null }, v))))))));
   async function render() {
     const { users } = await get("/api/users");
     const name = h("input", { placeholder: "Name", maxlength: 40, style: { flex: "1", minWidth: "10em" } });
-    const tester = h("input", { type: "checkbox", style: { width: "auto" } });
+    const tester = h("input", { type: "checkbox" });
     const add = async (e) => {
       e.preventDefault();
       if (name.value.trim()) await call("POST", "/api/users", { name: name.value.trim(), tester: tester.checked });
@@ -1953,7 +1992,8 @@ async function usersView() {
       ...users.map(card),
       h("form", { class: "sr", onsubmit: add }, h("h3", {}, "Add a user"),
         h("div", { class: "ulink" }, name, h("button", { class: "primary" }, "Add")),
-        h("label", { class: "small", title: "They see only the books they add, not the site library" }, tester, " Tester")));
+        h("label", { class: "small chk", title: "They see only the books they add, not the site library" }, tester, "Tester")),
+      permCard());
   }
   render().catch(e => tokenScreen.shown || el.replaceChildren(h("p", {}, "Error: " + e.message)));
 }
