@@ -425,11 +425,13 @@ def _candidates_dir(app: web.Application) -> Path:
 
 
 async def voice_design_candidates(request: web.Request) -> web.Response:
-    """Design `count` voices from a description (different seeds) to listen to before keeping one.
+    """Design `count` voices from a structured voice_spec or legacy description (different seeds) to listen to
+    before keeping one.
 
-    {"age": -1 | 1} makes them one age group younger or older: the description's age is moved
-    (voice_age.shift_age) and the first option keeps the voice's seed, the closest to the current voice."""
+    {"age": -1 | 1} makes them one age group younger or older: steps `vocal_age` when a voice_spec is used
+    (or rewrites legacy descriptions with voice_age.shift_age), keeping the voice's seed on option 1."""
     from .voice_age import shift_age
+    from .voice_spec import normalize_spec, render_prompt, step_age
 
     voice = _voice_or_404(request)
     body = await _json_body(request)
@@ -442,20 +444,38 @@ async def voice_design_candidates(request: web.Request) -> web.Response:
     from .activity import touch
 
     touch(request.app, design=True)  # designing voices: analysis pauses while you do
-    description = _str(body, "description") or voice.instruct or voice.description
-    if not description:
-        return _json_error(400, "Describe the voice, e.g. 'male, elderly, low pitch, british accent'")
-    aged = None
     try:
         step = max(-2, min(2, int(body.get("age") or 0)))
     except (TypeError, ValueError):
         return _json_error(400, "age must be -1 (younger) or 1 (older)")
-    if step:
+    spec: dict | None = None
+    aged = None
+    if isinstance(body.get("voice_spec"), dict):
+        spec = normalize_spec(body["voice_spec"])
+        if step:
+            try:
+                spec, age_from, age_to = step_age(spec, step)
+                aged = {"from": age_from, "to": age_to}
+            except ValueError as exc:
+                return _json_error(400, str(exc))
+        description = render_prompt(spec)
+    elif step and isinstance(voice.voice_spec, dict) and not _str(body, "description"):
         try:
-            aged = shift_age(description, step)
+            spec, age_from, age_to = step_age(voice.voice_spec, step)
+            aged = {"from": age_from, "to": age_to}
         except ValueError as exc:
             return _json_error(400, str(exc))
-        description = aged["description"]
+        description = render_prompt(spec)
+    else:
+        description = _str(body, "description") or voice.instruct or voice.description
+        if not description:
+            return _json_error(400, "Describe the voice or provide voice_spec")
+        if step:
+            try:
+                aged = shift_age(description, step)
+            except ValueError as exc:
+                return _json_error(400, str(exc))
+            description = aged["description"]
     engine = _str(body, "engine") or request.app[CONFIG_KEY].voice_design_engine
     text = _str(body, "text") or DESIGN_TEXT  # every design says the same passage, so they compare by voice alone
     count = max(1, min(4, int(body.get("count") or 3)))
@@ -477,10 +497,11 @@ async def voice_design_candidates(request: web.Request) -> web.Response:
         cid = secrets.token_hex(6)
         (folder / f"{cid}.wav").write_bytes(wav_bytes(pcm, rate))
         meta = {"id": cid, "voice": voice.id, "seed": seed, "description": description, "text": text,
-                "engine": engine}
+                "engine": engine, **({"voice_spec": spec} if spec is not None else {})}
         (folder / f"{cid}.json").write_text(json.dumps(meta), encoding="utf-8")
         out.append(meta)
     return web.json_response({"candidates": out, "description": description,
+                              **({"voice_spec": spec} if spec is not None else {}),
                               **({"age_from": aged["from"], "age_to": aged["to"]} if aged else {})})
 
 
@@ -510,7 +531,7 @@ async def voice_select_candidate(request: web.Request) -> web.Response:
     before = voice
     voice = request.app[VOICES_KEY].replace_audio(
         voice.id, path.with_suffix(".wav").read_bytes(), meta["text"], instruct=meta["description"],
-        description=meta["description"], seed=meta["seed"])
+        description=meta["description"], seed=meta["seed"], voice_spec=meta.get("voice_spec"))
     await _characters_follow(request.app, voice.id)
     _report_voice_edit(request.app, "redesigned", before, voice)
     for p in _candidates_dir(request.app).glob("*.json"):

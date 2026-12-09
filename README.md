@@ -712,7 +712,7 @@ with `scripts\add_scene_breaks.py --narration`.
   button shows a spinning ring in place of ■, and a band of light sweeps
   across it. Every other button that
   makes speech or a voice does the same while it works, keeping its size and label (a ▶ becomes the
-  ring; other buttons keep their text and just shimmer; no progress text): *Generate Voice*, *↓ Younger* / *↑ Older*,
+  ring; other buttons keep their text and just shimmer; no progress text): *Generate Voice*,
   *Say it*, *Design voice from profile*, ▶ on a character's lines page and the pronunciation
   dialog's *Listen*. Playback uses the chosen narrator voice and the site's speech model
   (Settings). The narrator voice is picked with the person button or the *Narrator* row at the top
@@ -1233,30 +1233,32 @@ voice, the generic voices, and those a book's reports name (a character's past v
 and imported voices, the narrator choices, are never deleted. *Design voice from profile* records the voice it
 replaces, so that one stays among the character's past voices.
 
-Describe the voice in plain words ("a young girl's high, light voice, but old-fashioned and teasing
-like a grandmother"), press **Generate Voice** (it makes 3 options), listen, and press **Use this** on the one you like.
+Shape the voice with structured acoustic traits (**Gender**, **Age**, five centered 5-point scales —
+**Pitch**, **Texture**, **Pace**, **Intonation**, **Refinedness** — plus optional **Style & traits** chips
+and **Accent**, defined in `voice_spec.py` and served at `GET /api/voice-spec`), check the live
+read-only prompt preview, press **Generate Voice** (it makes 3 options), listen, and press **Use this**
+on the one you like. Both book analysis (`ROSTER_SCHEMA`) and *Design voice from profile* produce this
+same structured `voice_spec` (audible traits only — visual appearance, clothing, and lore stay in the
+profile and never bleed into voice prompts).
 That's all. It takes about a minute, and **Past voices** brings back what it had before (each voice
 keeps its last 5 versions). A character's voice belongs to the character across the series: a voice you pick, design or
 edit for Tuuli in volume 1 also goes to Tuuli in the series' other volumes (unless you gave her a
-different voice in one of them) and to the series memory. **↓ Younger** / **↑ Older** make 3 options one age group younger or older (child, teen,
-young adult, adult, middle-aged, elderly): the description's age is rewritten ("a gravelly adult
-male voice" → "a gravelly young adult male voice"; "a 16-year-old girl" → "a 24-year-old young
-woman"), shown in the box so pressing again goes further, and option 1 keeps the voice's seed to
-stay closest to it. A description without an age asks for a younger- or older-sounding voice. A voice shared by several characters, such as a pool voice for minor characters, is
+different voice in one of them) and to the series memory. A voice shared by several characters, such as a pool voice for minor characters, is
 copied for the character you are editing. Tick *Also change it for N other characters* to change
 it for all of them; a generic voice from the voice pool is always copied. Every design says the same
 standard passage ("The old house stood at the end of the lane…"), so options and voices compare by
 voice alone. The editor says when changes also reach the character in the series' other books.
 
-The editor has these sections, in order, with nothing folded away:
+The editor has these sections, in order:
 
-* **Voice description**: for a design, the description it was made from, *Generate Voice*,
-  *Younger* / *Older*. For a voice made from a recording the box is empty, and says so in it
-  ("A recording you uploaded, not a design. To design a voice from words instead…"); *Younger* /
-  *Older* need a description, so they're hidden. A voice is a recording when you uploaded its clip
-  (the `recorded` flag, set on upload and cleared when a design replaces it), or when its clip
-  doesn't say the standard passage every design says (voices from before the flag, imported ones;
-  nothing is changed on them). The character panel says so too.
+* **Voice design**: structured **Gender** (`Male` / `Female`) and **Age** (`Child` / `Teen` / `Young` /
+  `Adult` / `Mid` / `Elder`) toggles, five centered 5-point sliders (**Pitch**, **Texture**, **Pace**,
+  **Intonation**, **Refinedness**), a collapsible **Style & traits** tray (showing active chips and accent
+  even while collapsed), a live read-only prompt preview, *Generate Voice*, and *Reset to normal*. Legacy
+  voices without a stored `voice_spec` show their previous description for reference (and initialize Gender
+  and Age from the character's profile). For a voice made from a recording, the panel notes it is an
+  uploaded recording (the `recorded` flag, set on upload and cleared when a design replaces it), or a clip
+  that doesn't say the standard passage. The character panel says so too.
 * **How the recording is used** (voices made from a recording): VoxCPM2 can *carry on* from the clip
   (its sound, accent and manner: the closest likeness) or take *only its sound* (the reference alone).
   *Automatic* (the default) carries on, unless the clip is in another language than the line (its
@@ -1362,7 +1364,7 @@ All `/api/*` routes except `/api/ping` need `Authorization: Bearer <token>`.
 | `GET/PUT /api/settings` `{speech_engine?, voice_design_engine?, llm_mode?, llm_backend?, default_voice?, idle_after_s?, design_pause_s?, tuning?}` | Site settings (the Settings page); `llm_backend`: `local` or `remote` (GET also gives `llm_local` and `llm_remote`, null when no server is set up). `tuning`: `{guidance?, temperature?}`, the speech model's defaults (GET gives each with the model's own value and range). `POST /api/tts` reads with the speech model; naming another `engine` is refused (409). |
 | `POST /api/activity` · `GET /api/gpu` | An open page says someone is using the site (pages send it while you interact or audio plays) · what's on the GPU: the state (`reading`, `designing`, `idle`), the speech model and voice designer with loading progress, the analysis LLM and where it runs (`backend`: `local` / `remote`) (for the banner). |
 | `GET/PUT /api/queue` · `DELETE /api/queue/{book}` · `POST /api/queue/{book}/now` · `POST /api/queue/{book}/bottom` | Analysis queue: `{current, queued, casting}` (`current` also has `elapsed_s`, and `failed`, `last_failure`, `last_failure_ago_s`: its requests tried again) · `PUT {order: [book ids]}` puts those first, in that order · take a waiting book out (its status becomes `none`; `POST /api/books/{id}/analyze` continues it) · analyse a waiting book now (the current one keeps its progress and goes next) · send a book to the end (the current one stops and keeps its progress). Saved in `data/analysis-queue.json`. |
-| `GET/POST /api/voices` · `DELETE /api/voices/{id}` · `GET /api/voices/{id}/audio` · `POST /api/voices/design` | Voice store (`?all=1` adds character voices, `?details=1` everything with who uses it). |
+| `GET /api/voice-spec` · `GET/POST /api/voices` · `DELETE /api/voices/{id}` · `GET /api/voices/{id}/audio` · `POST /api/voices/design` | Structured acoustic voice-spec schema (`voice_spec.py`) · voice store (`?all=1` adds character voices, `?details=1` everything with who uses it; `/design` accepts `voice_spec` or legacy `description`). |
 | `GET/PATCH /api/voices/{id}` · `PUT /api/voices/{id}/audio` · `GET /api/voices/{id}/history/{stamp}/audio` · `POST /api/voices/{id}/history/{stamp}/restore` · `POST /api/voices/{id}/duplicate` · `GET /api/books/{id}/characters/{id}/past-voices` | Voice editor: details, history (earlier versions, with `stamp`) and users · edit name/description/language/seed/transcript · new reference (multipart `audio`, `start`, `end`, `ref_text`; transcribed when empty) · an earlier version's clip · bring an earlier version back (the current one is kept as a version) · copy (`{book, character}` assigns the copy) · a character's past voices, newest first, at most 3 (`version`: an earlier version of their voice; `voice`: a voice they had before). |
 | `POST /api/voices/{id}/design` · `GET /api/voice-candidates/{c}/audio` · `POST /api/voices/{id}/design/{c}` · `POST /api/transcribe` | Design candidates `{description, engine?, count?, text?, seeds?, age?}` (`age` -1/1: one age group younger/older; returns the new `description`, `age_from`, `age_to`) · listen · keep one · Whisper transcript of an uploaded clip. |
 | `GET/POST /api/pronunciations` · `PATCH/DELETE /api/pronunciations/{id}` | Dictionary: `GET ?book=` (that book's, its series' and its users' entries: `book`, `series`, `user`, with `users`) or `?series=` (the series' and your own), or `?all=1` (the Pronunciations page: `entries` with `can_edit`, `users`' names, `books` with title and series, and their `series` with `can_edit`); `POST {term, respelling?, phonemes?, case_sensitive?, scope: "series"\|"book"\|"user", book?, series?}` (`series` scope with a `book` = that book's series, the default; `user` = every book in your library). |

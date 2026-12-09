@@ -43,12 +43,16 @@ class Voice:
     # How engines that can carry on from the clip use it (engines.base.timbre_only): "" automatic (the clip's sound
     # and accent, or only its sound when it is in another language than the line), "full" or "timbre".
     clone: str = ""
+    # Structured acoustic traits used to design this voice (voice_spec.py); None for legacy/uploaded voices.
+    voice_spec: dict | None = None
     # Set by the store, not persisted.
     wav_path: Path | None = field(default=None, compare=False)
 
     def to_json(self) -> dict:
         d = asdict(self)
         d.pop("wav_path", None)
+        if d.get("voice_spec") is None:
+            d.pop("voice_spec", None)
         return d
 
     @property
@@ -63,6 +67,7 @@ class Voice:
             "name": self.name,
             "language": self.language or None,
             "description": self.description or self.instruct or None,
+            "voice_spec": self.voice_spec,
             "source": self.source,
             "stable": True,
             "recorded": self.is_recording,
@@ -74,6 +79,7 @@ class Voice:
             **self.public(),
             "description": self.description,
             "instruct": self.instruct,
+            "voice_spec": self.voice_spec,
             "ref_text": self.ref_text,
             "seed": self.seed,
             "created": self.created,
@@ -188,6 +194,7 @@ class VoiceStore:
         description: str = "",
         voice_id: str | None = None,
         recorded: bool | None = None,
+        voice_spec: dict | None = None,
     ) -> Voice:
         voice_id = voice_id or secrets.token_hex(4)
         if not _ID_RE.match(voice_id):
@@ -210,6 +217,7 @@ class VoiceStore:
             description=description,
             audio_sha=_sha_file(dest),
             recorded=source == "upload" if recorded is None else recorded,  # a voice made from your own clip
+            voice_spec=voice_spec,
         )
         voice.wav_path = dest
         self._save(voice)
@@ -292,6 +300,20 @@ class VoiceStore:
             if changes["clone"] not in (None, CLONE_AUTO, CLONE_FULL, CLONE_TIMBRE):
                 raise ValueError('clone must be "", "full" or "timbre"')
             new.clone = changes["clone"] or CLONE_AUTO
+        if "voice_spec" in changes:
+            vs = changes["voice_spec"]
+            if vs is None:
+                new.voice_spec = None
+            elif isinstance(vs, dict):
+                from .voice_spec import normalize_spec, render_prompt
+
+                new.voice_spec = normalize_spec(vs)
+                if "description" not in changes and "instruct" not in changes:
+                    rendered = render_prompt(new.voice_spec)
+                    new.description = rendered
+                    new.instruct = rendered
+            else:
+                raise ValueError("voice_spec must be an object or null")
         if not new.name:
             new.name = voice.name
         if new.to_json() == voice.to_json():
@@ -319,6 +341,8 @@ class VoiceStore:
                 setattr(voice, key, meta[key].strip())
         if "seed" in meta:
             voice.seed = meta["seed"]
+        if "voice_spec" in meta:
+            voice.voice_spec = meta["voice_spec"]
         self._save(voice)
         return voice
 
@@ -329,7 +353,7 @@ class VoiceStore:
         copy = self.add(
             name or f"{voice.name} (copy)", voice.wav_path, voice.ref_text, language=voice.language,
             instruct=voice.instruct, seed=voice.seed, source=voice.source, description=voice.description,
-            recorded=voice.recorded,
+            recorded=voice.recorded, voice_spec=dict(voice.voice_spec) if isinstance(voice.voice_spec, dict) else None,
         )
         if copy is not None and voice.clone:
             copy.clone = voice.clone

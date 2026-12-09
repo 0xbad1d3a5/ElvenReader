@@ -382,11 +382,13 @@ def _chunk_schema(local_ids: list[str]) -> dict:
 
 
 ROSTER_PROMPT = """You are casting voices for an audiobook. For each character, using their lines and what the book says about how they look, give:
-- appearance: one short sentence on how the character looks and comes across to the people around them, based on the "Described as" lines (apparent age, body, form). Note when their true age or nature differs ("looks like a young girl but is centuries old").
+- appearance: one short sentence on how the character looks and comes across to the people around them, based on the "Described as" lines (apparent age, body, form). Note when their true age or nature differs ("looks like a young girl but is centuries old"). Keep ALL visual details, clothing, hair, and lore here — never in voice_spec.
 - gender and age group: as they APPEAR and as a listener would expect them to sound, not their true age. A centuries-old being in a little girl's body is "child"; a teenager is "teen".
-- accent (e.g. "british", "american", "scottish", "neutral"), temperament (2-4 words).
-- voice: one sentence for a voice-design model covering gender, apparent age, pitch, pace, timbre and manner. Follow the apparent age and physical form; put the true age and personality into the manner, e.g. "A young girl's high, light voice, speaking in an old-fashioned, knowing and teasing way." If the book describes the voice itself, follow that. Keep each character distinct from the others.
+- accent (e.g. "British", "Scottish", "neutral"), temperament (2-4 words).
+- voice_spec: structured AUDIBLE acoustic traits only (gender, vocal_age, pitch, texture, pace, intonation, refinedness, tone, disposition, habit, accent). Follow apparent age and gender for vocal_age/gender; put true maturity and personality into refinedness, pace, disposition, and tone. Leave scales at "normal" unless the character clearly departs from neutral, pick at most 1-2 chips per group (empty [] if none apply), leave accent "" unless a specific accent fits, and keep each character acoustically distinct.
 If you recognise the book or its series, also use what you know about how each character looks and sounds; later volumes often stop describing the regular cast."""
+
+from .voice_spec import LLM_VOICE_SPEC_SCHEMA as _LLM_VOICE_SPEC_SCHEMA
 
 ROSTER_SCHEMA = {
     "type": "object",
@@ -402,9 +404,9 @@ ROSTER_SCHEMA = {
                     "age": {"type": "string", "enum": AGES},
                     "accent": {"type": "string"},
                     "temperament": {"type": "string"},
-                    "voice": {"type": "string"},
+                    "voice_spec": _LLM_VOICE_SPEC_SCHEMA,
                 },
-                "required": ["name", "appearance", "gender", "age", "accent", "temperament", "voice"],
+                "required": ["name", "appearance", "gender", "age", "accent", "temperament", "voice_spec"],
             },
         }
     },
@@ -2250,6 +2252,8 @@ async def describe_cast(llm: LocalLlm, session, book: dict, script: dict, max_ch
         result = await llm.complete(session, ROSTER_PROMPT, head + "\n\n".join(batch), ROSTER_SCHEMA,
                                     max_tokens=1024 + 300 * len(batch))
         described += result.get("characters", [])
+    from .voice_spec import VOCAL_AGE_TO_LEGACY, normalize_spec, render_prompt
+
     for d in described:
         cid = find_character(script, d.get("name", ""))
         if cid is None:
@@ -2258,7 +2262,16 @@ async def describe_cast(llm: LocalLlm, session, book: dict, script: dict, max_ch
         for key in ("gender", "age", "accent", "temperament", "appearance"):
             if d.get(key):
                 c[key] = d[key]
-        c["description"] = d.get("voice", "")
+        if isinstance(d.get("voice_spec"), dict):
+            spec = normalize_spec(d["voice_spec"])
+            c["voice_spec"] = spec
+            c["description"] = render_prompt(spec)
+            if not c.get("gender") or c.get("gender") == "unknown":
+                c["gender"] = spec["gender"]
+            if not c.get("age") or c.get("age") == "unknown":
+                c["age"] = VOCAL_AGE_TO_LEGACY.get(spec["vocal_age"], spec["vocal_age"])
+        else:
+            c["description"] = d.get("voice", "")
         from . import profile
 
         # What the roster step saw fills what the reading left empty (the fallback when nothing was noted).
@@ -3182,7 +3195,7 @@ class Analyzer:
             fresh = self.store.script(book_id)
             for cid, c in s["characters"].items():
                 if cid in fresh["characters"]:
-                    for k in ("gender", "age", "accent", "temperament", "appearance", "description",
+                    for k in ("gender", "age", "accent", "temperament", "appearance", "description", "voice_spec",
                               "role_auto", "role_source", "role_note", "role_flag", "profile", "pool_pick"):
                         fresh["characters"][cid][k] = c.get(k, fresh["characters"][cid].get(k))
                     f = fresh["characters"][cid]
@@ -3368,11 +3381,15 @@ def follow_voice(c: dict, voices) -> bool:
     voices say nothing about the character."""
     vid = c.get("voice") or ""
     v = voices.get(vid) if vid and not vid.startswith("pool-") else None
+    changed = False
     text = ((v.description or v.instruct) if v else "").strip()
     if text and text != c.get("description"):
         c["description"] = text
-        return True
-    return False
+        changed = True
+    if v and isinstance(v.voice_spec, dict) and v.voice_spec != c.get("voice_spec"):
+        c["voice_spec"] = dict(v.voice_spec)
+        changed = True
+    return changed
 
 
 async def sync_voice_descriptions(app: web.Application, voice_id: str) -> None:
@@ -3457,6 +3474,10 @@ def delete_unused_voices(app: web.Application) -> list[str]:
 
 
 def character_description(c: dict) -> str:
+    if isinstance(c.get("voice_spec"), dict):
+        from .voice_spec import render_prompt
+
+        return render_prompt(c["voice_spec"])
     if c.get("description"):
         return c["description"]
     from .profile import effective as profile_of, voice_description
@@ -3564,9 +3585,10 @@ async def _cast(app, book_id, engine, s, own, voices, upgrade_roles, design, cre
             continue
         if cid in own or upgrade:
             vid = f"ch-{book_id[:8]}-{cid}"[:64]
+            spec = c.get("voice_spec") if isinstance(c.get("voice_spec"), dict) else None
             v = voices.get(vid) or await design(
                 app, engine, character_description(c), c["name"], source="character", voice_id=vid,
-                seed=zlib.crc32(cid.encode()) % 100000,
+                seed=zlib.crc32(cid.encode()) % 100000, voice_spec=spec,
             )
             c["voice"] = v.id
             created.append(v.id)
@@ -4403,13 +4425,45 @@ async def voice_from_dossier(request: web.Request) -> web.Response:
     if c is None:
         return web.json_response({"error": "no such character"}, status=404)
     engine = (body or {}).get("engine") or request.app[CONFIG_KEY_REF].voice_design_engine
-    from .profile import effective as profile_of, voice_description
+    from .profile import effective as profile_of
+    from .voice_spec import (
+        LLM_VOICE_SPEC_SCHEMA,
+        VOICE_FROM_PROFILE_PROMPT,
+        normalize_spec,
+        render_prompt,
+        spec_from_profile,
+    )
 
-    description = voice_description(c) if profile_of(c) else character_description(c)
+    spec = None
+    if isinstance((body or {}).get("voice_spec"), dict):
+        spec = normalize_spec(body["voice_spec"])
+    else:
+        prof = profile_of(c)
+        analyzer = request.app.get(ANALYZER_KEY)
+        if analyzer is not None and prof:
+            lines = [f"Character: {c.get('name', cid)}"]
+            for key in ("gender", "apparent_age", "appearance", "speech_style", "notes"):
+                if prof.get(key):
+                    lines.append(f"- {key.replace('_', ' ')}: {prof[key]}")
+            try:
+                import aiohttp
+
+                async with aiohttp.ClientSession() as session:
+                    raw_spec = await analyzer.llm.complete(
+                        session, VOICE_FROM_PROFILE_PROMPT, "\n".join(lines),
+                        LLM_VOICE_SPEC_SCHEMA, max_tokens=512,
+                    )
+                if isinstance(raw_spec, dict) and raw_spec.get("gender"):
+                    spec = normalize_spec(raw_spec)
+            except Exception as exc:  # noqa: BLE001 - fall back to deterministic spec from profile
+                logger.info("%s/%s: LLM voice_spec from profile skipped (%s); using profile defaults", book_id, cid, exc)
+        if spec is None:
+            spec = spec_from_profile(c)
+    description = render_prompt(spec)
     try:
         v = await design_voice(request.app, engine, description, c["name"], source="character",
                                voice_id=f"ch-{book_id[:8]}-{cid}"[:55] + f"-{int(time.time()) % 100000}",
-                               seed=zlib.crc32(cid.encode()) % 100000)
+                               seed=zlib.crc32(cid.encode()) % 100000, voice_spec=spec)
     except EngineError as exc:
         return web.json_response({"error": exc.detail}, status=exc.status)
     async with store.lock(book_id):
@@ -4417,7 +4471,7 @@ async def voice_from_dossier(request: web.Request) -> web.Response:
         old_voice = None
         if cid in s["characters"]:
             old_voice = s["characters"][cid].get("voice")
-            s["characters"][cid].update(voice=v.id, description=description, user=True, voice_user=True)
+            s["characters"][cid].update(voice=v.id, description=description, voice_spec=spec, user=True, voice_user=True)
         store.save_script(book_id, s)
     from .permissions import can_book
     from .series import propagate_voice

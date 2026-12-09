@@ -297,8 +297,48 @@
   #vdlg h4.vsec:first-of-type { border-top:0; padding-top:0; margin-top:10px; }
   /* Inside a character's panel: the sections are sub-headings of its Voice section. */
   .drawer .voiceedit h4.vsec { font-size:13px; text-transform:none; letter-spacing:0; color:var(--fg); }
-  .voiceedit textarea, .voiceedit input:not([type=number]):not([type=checkbox]) { width:100%; box-sizing:border-box; }
+  .voiceedit textarea, .voiceedit input:not([type=number]):not([type=checkbox]):not([type=range]) { width:100%; box-sizing:border-box; }
   .voiceedit .line input { width:auto; flex:1; min-width:8em; }
+  /* Structured acoustic voice designer (fits cleanly in 460 px drawer and mobile screens). */
+  .vspec { display:flex; flex-direction:column; gap:10px; margin:6px 0 8px; }
+  .vspec .vlegacy { font-size:12px; color:var(--muted); background:color-mix(in srgb, var(--line) 45%, transparent);
+    border-radius:6px; padding:6px 8px; line-height:1.4; }
+  .vspec .vidrow { display:flex; flex-wrap:wrap; gap:8px 10px; align-items:flex-end; }
+  .vspec .vfield { display:flex; flex-direction:column; gap:3px; min-width:0; }
+  .vspec .vfield > .vflbl { font-size:11.5px; color:var(--muted); font-weight:500; }
+  .vspec .seg { display:inline-flex; flex-wrap:nowrap; max-width:100%; }
+  .vspec .seg button { padding:4px 8px; font-size:12px; white-space:nowrap; }
+  .vspec .vscales { display:flex; flex-direction:column; gap:6px; }
+  .vspec .vscale { display:flex; flex-direction:column; gap:2px; }
+  .vspec .vscale-head { display:flex; justify-content:space-between; align-items:baseline; font-size:12.5px; }
+  .vspec .vscale-val { font-size:11.5px; color:var(--muted); padding:0 6px; border-radius:8px; }
+  .vspec .vscale-val.active { color:var(--accent); font-weight:600;
+    background:color-mix(in srgb, var(--accent) 14%, transparent); }
+  .vspec .vscale-track { display:grid; grid-template-columns:68px 1fr 72px; align-items:center; gap:6px; }
+  .vspec .vscale-end { font-size:11px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .vspec .vscale-end.r { text-align:right; }
+  .vspec .vrange-wrap { position:relative; display:flex; align-items:center; }
+  .vspec .vrange-wrap::before { content:""; position:absolute; left:50%; top:50%; width:2px; height:10px;
+    transform:translate(-50%, -50%); background:var(--muted); opacity:.45; pointer-events:none; border-radius:1px; }
+  .vspec input[type=range] { position:relative; width:100%; margin:0; padding:0; accent-color:var(--accent); cursor:pointer; }
+  .vspec details.vtraits { border:1px solid var(--line); border-radius:8px; padding:6px 10px; background:var(--card); }
+  .vspec details.vtraits > summary { cursor:pointer; font-size:12.5px; font-weight:600; display:flex; flex-wrap:wrap;
+    align-items:center; gap:5px; list-style:none; }
+  .vspec details.vtraits > summary::-webkit-details-marker { display:none; }
+  .vspec details.vtraits > summary .vchev { width:14px; height:14px; flex:none; display:inline-flex; align-items:center;
+    justify-content:center; color:var(--muted); transition:transform .15s; }
+  .vspec details.vtraits[open] > summary .vchev { transform:rotate(90deg); }
+  .vspec .vpill { font-size:11px; font-weight:500; padding:1px 7px; border-radius:10px;
+    background:color-mix(in srgb, var(--accent) 16%, transparent); color:var(--fg); }
+  .vspec .vtrait-body { display:flex; flex-direction:column; gap:8px; margin-top:8px; padding-top:8px; border-top:1px solid var(--line); }
+  .vspec .vgroup-lbl { font-size:11.5px; color:var(--muted); margin-bottom:3px; display:flex; justify-content:space-between; }
+  .vspec .vchips { display:flex; flex-wrap:wrap; gap:5px; }
+  .vspec .vchip { font-size:12px; padding:3px 9px; border-radius:12px; border:1px solid var(--line);
+    background:var(--bg); color:var(--fg); cursor:pointer; line-height:1.25; }
+  .vspec .vchip.on { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .vspec .vchip:disabled { opacity:.35; cursor:not-allowed; }
+  .vspec .vpreview { font-size:12.5px; color:var(--muted); line-height:1.4; padding:7px 9px; border-radius:6px;
+    border:1px dashed var(--line); background:color-mix(in srgb, var(--card) 70%, transparent); }
   .pastrow { flex-wrap:nowrap; } .pastrow .pastdesc { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .chlines h3 { margin:18px 0 4px; font-size:15px; }
   .lrow { display:flex; gap:8px; align-items:baseline; padding:5px 0; border-bottom:1px solid var(--line); }
@@ -1792,8 +1832,8 @@ async function settingsView() {
         h("p", { class: "small muted" }, "For every line of every book; a line\u2019s own settings (in its \u201cWho says this?\u201d dialog) win."),
         ...tunes.map(x => x.el)) : null,
       h("div", { class: "sr" }, h("h3", {}, "Voice design"),
-        h("p", { class: "small muted" }, `New character voices (casting, Generate Voice, Younger/Older) are designed with ` +
-          `${design ? design.label : s.voice_design_engine}, which follows the whole description. It loads next to the reading voice ` +
+        h("p", { class: "small muted" }, `New character voices (casting, Generate Voice) are designed with ` +
+          `${design ? design.label : s.voice_design_engine} from structured acoustic traits. It loads next to the reading voice ` +
           "when you design and unloads after a few minutes without designs; a design waits for it to load."),
         st.designer ? h("p", { class: "small" }, `Designer loaded: ${st.designer}`) : null),
       h("div", { class: "sr" }, h("h3", {}, "Book analysis"),
@@ -2022,27 +2062,34 @@ async function voicesView() {
     "are in the cast of the books you added.")); $("#vsearch").remove(); return; }
   let voices = [];
   async function load() { voices = (await get("/api/voices?details=1")).voices; render(); }
-  // A new voice from a description (the voice designer makes it; then the editor offers more takes or an upload).
-  function newVoice() {
+  // A new voice from structured acoustic traits (then the editor offers more takes or an upload).
+  async function newVoice() {
+    let schema;
+    try { schema = await getVoiceSpecSchema(); } catch (e) { alert(e.message); return; }
     const name = h("input", { placeholder: "e.g. The Narrator", style: { width: "100%" } });
-    const desc = h("textarea", { rows: 3, style: { width: "100%" } },
-      "A warm, calm adult narrator with a clear, mid-pitched voice, reading at an easy, steady pace.");
+    const specEd = createVoiceSpecEditor(schema, { ...schema.defaults, tone: ["warm"], disposition: ["calm"] }, {});
+    const resetBtn = h("button", { type: "button", class: "small", onclick: () => specEd.resetToNormal() }, "Reset to normal");
     dialog("New voice", [
       h("label", {}, "Name", name),
-      h("label", {}, "Describe the voice (gender, age, pitch, pace, manner)", desc),
-      h("p", { class: "small muted" }, "The voice designer makes it from the description: from a few seconds to about a minute (longer the first time, while it loads).")],
+      specEd.el,
+      h("div", { class: "line" }, resetBtn),
+      h("p", { class: "small muted" }, "The voice designer makes it from these acoustic traits: from a few seconds to about a minute (longer the first time, while it loads).")],
       async () => {
+        const spec = specEd.getSpec();
+        const prompt = specEd.getPrompt();
         const note = h("p", { class: "muted" }, "Designing the voice\u2026");
         $("#vlist").prepend(note);
         try {
-          const v = (await api("POST", "/api/voices/design", { name: name.value.trim() || desc.value.trim().slice(0, 40),
-            description: desc.value.trim() })).data;
+          const v = (await api("POST", "/api/voices/design", {
+            name: name.value.trim() || prompt.slice(0, 40),
+            voice_spec: spec,
+          })).data;
           await load();
           openVoiceEditor(v.id, { onChange: load });
         } finally { note.remove(); }
       });
   }
-  $("header").append(h("button", { class: "primary", onclick: newVoice }, "New voice"));
+  $("header").append(h("button", { class: "primary", onclick: () => newVoice() }, "New voice"));
   function render() {
     const q = ($("#vsearch").value || "").toLowerCase();
     const rows = voices.filter(v => !q || [v.name, v.description, v.instruct, usedByText(v)].join(" ").toLowerCase().includes(q));
@@ -2078,18 +2125,187 @@ function genericVoiceSelect(voices, current, onPick, none) {
   return sel;
 }
 
+/* Structured acoustic voice designer component shared by openVoiceEditor() and newVoice().
+   Mirrors voice_spec.py normalization, contradiction guards, and render_prompt() identically. */
+const CHEV_RIGHT_SVG = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" ' +
+  'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>';
+let _voiceSpecSchema = null;
+async function getVoiceSpecSchema() {
+  if (!_voiceSpecSchema) _voiceSpecSchema = await get("/api/voice-spec");
+  return _voiceSpecSchema;
+}
+function mapLegacyAgeToVocalAge(age) {
+  const s = String(age || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  return ({ child: "child", kid: "child", teen: "teen", teenager: "teen", young_adult: "young_adult", young: "young_adult",
+    adult: "adult", middle_aged: "middle_aged", mid: "middle_aged", elder: "elder", elderly: "elder", old: "elder" })[s] || "adult";
+}
+function normalizeVoiceSpec(raw, schema) {
+  const d = raw && typeof raw === "object" ? raw : {};
+  const gRaw = String(d.gender || "").trim().toLowerCase();
+  const gender = gRaw.startsWith("m") ? "male" : "female";
+  const ageSet = new Set(schema.vocal_ages.map(a => a.value));
+  let vocal_age = mapLegacyAgeToVocalAge(d.vocal_age || d.age);
+  if (!ageSet.has(vocal_age)) vocal_age = "adult";
+  const out = { gender, vocal_age };
+  for (const sc of schema.scales) {
+    const val = String(d[sc.key] || "normal").trim().toLowerCase();
+    out[sc.key] = sc.values.includes(val) ? val : "normal";
+  }
+  const forbid = { tone: new Set(), disposition: new Set(), habit: new Set() };
+  if (vocal_age === "child") {
+    forbid.tone.add("deep_chested"); forbid.tone.add("booming"); forbid.tone.add("creaky");
+    if (out.pitch === "very_low") out.pitch = "low";
+  }
+  if (out.texture === "silky" || out.texture === "smooth") forbid.tone.add("creaky");
+  if (out.intonation === "monotone") forbid.habit.add("singsong");
+  if (out.intonation === "expressive" || out.intonation === "theatrical") forbid.habit.add("robotic");
+  if (out.pace === "brisk" || out.pace === "rapid") forbid.habit.add("drawling");
+  if (out.refinedness === "aristocratic") forbid.disposition.add("gruff");
+  if (out.refinedness === "rough") forbid.disposition.add("haughty");
+  const maxChips = schema.max_chips_per_group || 3;
+  for (const grp of schema.chip_groups) {
+    const allowed = new Set(grp.items.map(it => it.value));
+    const conflicts = (schema.conflicts && schema.conflicts[grp.key]) || [];
+    const list = [];
+    for (const rawItem of (Array.isArray(d[grp.key]) ? d[grp.key] : [])) {
+      const tok = String(rawItem || "").trim().toLowerCase();
+      if (!allowed.has(tok) || forbid[grp.key].has(tok) || list.includes(tok)) continue;
+      if (conflicts.some(([a, b]) => (tok === a && list.includes(b)) || (tok === b && list.includes(a)))) continue;
+      list.push(tok);
+      if (list.length >= maxChips) break;
+    }
+    out[grp.key] = list;
+  }
+  const accentRaw = String(d.accent || "").trim();
+  out.accent = schema.accents.includes(accentRaw) ? accentRaw : "";
+  return out;
+}
+function renderVoicePrompt(spec, schema) {
+  const s = normalizeVoiceSpec(spec, schema);
+  const ph = schema.phrases;
+  const joinWords = (arr) => arr.length <= 1 ? (arr[0] || "")
+    : arr.length === 2 ? `${arr[0]} and ${arr[1]}` : `${arr.slice(0, -1).join(", ")}, and ${arr[arr.length - 1]}`;
+  const leadAdjs = [];
+  const tex = ph.scales.texture[s.texture];
+  if (tex) leadAdjs.push(tex);
+  for (const t of s.tone) { const p = ph.tone[t]; if (p && !leadAdjs.includes(p)) leadAdjs.push(p); }
+  const noun = ph.identity[s.gender][s.vocal_age];
+  const head = leadAdjs.length ? `${leadAdjs.join(", ")} ${noun}` : noun;
+  const article = "aeiou".includes(head[0].toLowerCase()) ? "An" : "A";
+  const parts = [`${article} ${head}'s voice`];
+  for (const k of ["pitch", "pace", "intonation", "refinedness"]) {
+    const p = ph.scales[k][s[k]];
+    if (p) parts.push(p);
+  }
+  if (s.accent) parts.splice(s.pitch !== "normal" ? 2 : 1, 0, `${s.accent} accent`);
+  if (s.disposition.length) parts.push(`${joinWords(s.disposition)} tone`);
+  if (s.habit.length) parts.push(`${joinWords(s.habit)} speech`);
+  return parts.join(", ") + ".";
+}
+function createVoiceSpecEditor(schema, initialSpec, opts = {}) {
+  let spec = normalizeVoiceSpec(initialSpec, schema);
+  let traitsOpen = false;
+  const chipLabel = {};
+  for (const g of schema.chip_groups) for (const it of g.items) chipLabel[it.value] = it.label;
+  const root = h("div", { class: "vspec" });
+  const paint = () => {
+    spec = normalizeVoiceSpec(spec, schema);
+    const activePills = [...spec.tone.map(x => chipLabel[x] || x), ...spec.disposition.map(x => chipLabel[x] || x),
+      ...spec.habit.map(x => chipLabel[x] || x), ...(spec.accent ? [spec.accent] : [])];
+    const chev = h("span", { class: "vchev", "aria-hidden": "true" });
+    chev.innerHTML = CHEV_RIGHT_SVG;
+    const accentSel = h("select", { onchange: (e) => { spec = normalizeVoiceSpec({ ...spec, accent: e.target.value }, schema); paint(); } },
+      ...schema.accents.map(a => h("option", { value: a }, a || "None")));
+    accentSel.value = spec.accent || "";
+    const traits = h("details", { class: "vtraits", open: traitsOpen || undefined,
+        ontoggle: (e) => { traitsOpen = e.currentTarget.open; } },
+      h("summary", {}, chev, h("span", {}, "Style & traits"),
+        ...activePills.map(p => h("span", { class: "vpill" }, p))),
+      h("div", { class: "vtrait-body" },
+        ...schema.chip_groups.map(grp => {
+          const selected = spec[grp.key] || [];
+          const full = selected.length >= (schema.max_chips_per_group || 3);
+          return h("div", {},
+            h("div", { class: "vgroup-lbl" }, h("span", {}, grp.label),
+              selected.length ? h("span", {}, `${selected.length}/${schema.max_chips_per_group || 3}`) : null),
+            h("div", { class: "vchips" }, ...grp.items.map(it => {
+              const on = selected.includes(it.value);
+              // Test whether selecting this chip would be blocked by cross-field rules (e.g. child + booming).
+              const probe = on ? selected : [it.value, ...selected];
+              const allowedNow = on || normalizeVoiceSpec({ ...spec, [grp.key]: probe }, schema)[grp.key].includes(it.value);
+              return h("button", { type: "button", class: "vchip" + (on ? " on" : ""),
+                disabled: (!on && (full || !allowedNow)) || undefined,
+                onclick: () => {
+                  const next = on ? selected.filter(x => x !== it.value) : [it.value, ...selected];
+                  spec = normalizeVoiceSpec({ ...spec, [grp.key]: next }, schema);
+                  paint();
+                } }, it.label);
+            })));
+        }),
+        h("div", {}, h("div", { class: "vgroup-lbl" }, h("span", {}, "Accent")), accentSel)));
+
+    root.replaceChildren(...nonNull([
+      opts.recorded ? h("div", { class: "vlegacy" }, "Uploaded recording. Choose traits below and click Generate Voice to replace it with a designed voice.")
+        : opts.legacyDescription ? h("div", { class: "vlegacy" }, h("b", {}, "Current (legacy): "), opts.legacyDescription) : null,
+      h("div", { class: "vidrow" },
+        h("div", { class: "vfield" }, h("span", { class: "vflbl" }, "Gender"),
+          h("div", { class: "seg" }, ...schema.genders.map(g =>
+            h("button", { type: "button", class: spec.gender === g.value ? "on" : "",
+              onclick: () => { spec = normalizeVoiceSpec({ ...spec, gender: g.value }, schema); paint(); } }, g.label)))),
+        h("div", { class: "vfield" }, h("span", { class: "vflbl" }, "Age"),
+          h("div", { class: "seg" }, ...schema.vocal_ages.map(a =>
+            h("button", { type: "button", class: spec.vocal_age === a.value ? "on" : "",
+              onclick: () => { spec = normalizeVoiceSpec({ ...spec, vocal_age: a.value }, schema); paint(); } }, a.label))))),
+      h("div", { class: "vscales" }, ...schema.scales.map(sc => {
+        const idx = Math.max(0, sc.values.indexOf(spec[sc.key]));
+        const slider = h("input", { type: "range", min: 0, max: sc.values.length - 1, step: 1, value: idx,
+          oninput: (e) => { spec = normalizeVoiceSpec({ ...spec, [sc.key]: sc.values[Number(e.target.value)] }, schema); paint(); } });
+        slider.value = String(idx);
+        return h("div", { class: "vscale" },
+          h("div", { class: "vscale-head" }, h("span", {}, sc.label),
+            h("span", { class: "vscale-val" + (idx !== 2 ? " active" : "") }, sc.labels[idx])),
+          h("div", { class: "vscale-track" },
+            h("span", { class: "vscale-end" }, sc.labels[0]),
+            h("div", { class: "vrange-wrap" }, slider),
+            h("span", { class: "vscale-end r" }, sc.labels[sc.labels.length - 1])));
+      })),
+      traits,
+      h("div", { class: "vpreview", title: "Live voice-design prompt preview" }, renderVoicePrompt(spec, schema)),
+    ]));
+    if (opts.onChange) opts.onChange(spec);
+  };
+  paint();
+  return {
+    el: root,
+    getSpec: () => ({ ...spec, tone: [...spec.tone], disposition: [...spec.disposition], habit: [...spec.habit] }),
+    getPrompt: () => renderVoicePrompt(spec, schema),
+    setSpec: (next) => { spec = normalizeVoiceSpec(next, schema); paint(); },
+    resetToNormal: () => {
+      spec = normalizeVoiceSpec({ gender: spec.gender, vocal_age: spec.vocal_age }, schema);
+      paint();
+    },
+  };
+}
+
 /* The voice editor: in its own dialog (the Voices page), or inside a character's panel (`ctx.into`: the element it
-   fills, kept by the panel across its re-renders so what you typed and the options you're comparing stay). */
+   fills, kept by the panel across its re-renders so what you selected and the options you're comparing stay). */
 async function openVoiceEditor(voiceId, ctx = {}) {
   const inline = ctx.into || null;
   const d = inline || $("#vdlg");
-  let v = await get(`/api/voices/${voiceId}`);
+  let [v, schema] = await Promise.all([get(`/api/voices/${voiceId}`), getVoiceSpecSchema()]);
   const engines = await installedEngines().catch(() => []);
   const designers = engines.filter(e => e.voice_design);
   let takes = [];                // generated options to choose from
   let message = "";              // short status line ("Saved.")
   let clip = null;               // advanced: { blob, url, duration } for an uploaded reference
   const ui = {};                 // inputs that survive re-rendering
+  const initialSpec = v.voice_spec || (ctx.characterProfile
+    ? { gender: ctx.characterProfile.gender, vocal_age: ctx.characterProfile.apparent_age || ctx.characterProfile.age }
+    : schema.defaults);
+  const specEd = createVoiceSpecEditor(schema, initialSpec, {
+    legacyDescription: (!v.voice_spec && !v.recorded) ? (v.instruct || v.description || "") : "",
+    recorded: v.recorded,
+  });
 
   // A voice shared with other characters is copied for this one, unless the user says otherwise. The same
   // character in other volumes of the series is this character, not another one: it keeps the voice too.
@@ -2111,7 +2327,11 @@ async function openVoiceEditor(voiceId, ctx = {}) {
     return copy.id;
   }
 
-  const changed = async (fresh, note) => { v = fresh; message = note || ""; render(); if (ctx.onChange) await ctx.onChange(v); loadPast(); };
+  const changed = async (fresh, note) => {
+    v = fresh;
+    if (v.voice_spec) specEd.setSpec(v.voice_spec);
+    message = note || ""; render(); if (ctx.onChange) await ctx.onChange(v); loadPast();
+  };
   // The character's past voices (earlier versions, voices they had before), newest first, at most 3; a voice opened
   // without a character (the Voices page) lists its own earlier versions.
   let past = [];
@@ -2174,20 +2394,14 @@ async function openVoiceEditor(voiceId, ctx = {}) {
     a.ontimeupdate = () => { if (a.currentTime >= e) { a.pause(); a.ontimeupdate = null; } };
   }
 
-  async function makeTakes(btn, age = 0) {
-    const description = ui.description.value.trim();
-    if (!description) { alert("Describe the voice first."); return; }
+  async function makeTakes(btn) {
+    const spec = specEd.getSpec();
     await making(btn, async () => {
-      const body = { description, count: 3 };  // every design says the same standard passage
+      const body = { voice_spec: spec, count: 3 };  // every design says the same standard passage
       if (ctx.book) body.book = ctx.book;  // the book it's for (other users may design for their own books' characters)
-      if (age) body.age = age;
       const r = (await api("POST", `/api/voices/${v.id}/design`, body)).data;
       takes = r.candidates;
-      // The description now says the new age; pressing again goes a step further.
-      if (age) { ui.description.value = r.description; ui.description.dataset.touched = "1"; }
-      message = !age ? "" : r.age_from ? `${age < 0 ? "Younger" : "Older"}: ${r.age_from} \u2192 ${r.age_to}` +
-        (v.seed != null ? ". Option 1 keeps this voice's seed (closest to it)." : ".")
-        : `No age in the description, so it asks for a ${age < 0 ? "younger" : "older"}-sounding voice.`;
+      message = "";
       render();
       playPath(`/api/voice-candidates/${takes[0].id}/audio`);
     });
@@ -2196,8 +2410,10 @@ async function openVoiceEditor(voiceId, ctx = {}) {
     await busy(btn, "Saving\u2026", async () => {
       const id = await target();
       takes = [];
-      untouch("description", "name");
-      await changed((await api("POST", `/api/voices/${id}/design/${take.id}`)).data, `Saved option ${i + 1}.`);
+      untouch("name");
+      const saved = (await api("POST", `/api/voices/${id}/design/${take.id}`)).data;
+      if (saved.voice_spec) specEd.setSpec(saved.voice_spec);
+      await changed(saved, `Saved option ${i + 1}.`);
     });
   }
 
@@ -2213,17 +2429,14 @@ async function openVoiceEditor(voiceId, ctx = {}) {
       }) }, "Rename"));
   }
 
-  // 1. What the voice is: a real recording, or the description it was designed from (and designing a new one).
+  // 1. Structured acoustic voice designer (replaces free-text description and Younger/Older buttons).
   function voiceSection() {
     const shared = ctx.character && others().length > 0;
     // A generic pool voice is never changed from here: editing it for a character makes them their own.
     const generic = shared && pooled();
     return [
-      h("h4", { class: "vsec" }, "Voice description"),
-      field("description", { rows: 3, placeholder: v.recorded
-          ? "A recording you uploaded, not a design. To design a voice from words instead, describe it here and generate one below."
-          : "e.g. a young girl's high, light voice, but old-fashioned and teasing like a grandmother" },
-        v.recorded ? "" : v.instruct || v.description),  // a recording's old design text no longer describes it
+      h("h4", { class: "vsec" }, "Voice design"),
+      specEd.el,
       generic ? h("p", { class: "small muted", style: { margin: "4px 0" } },
           `A generic voice from the voice pool: changes make a voice just for ${ctx.characterName || "this character"}.`)
         : shared ? h("label", { class: "small", style: { color: "var(--fg)" } }, ui.everyone = ui.everyone || h("input", { type: "checkbox", style: { width: "auto" } }),
@@ -2233,11 +2446,7 @@ async function openVoiceEditor(voiceId, ctx = {}) {
       h("div", { class: "line" },
         h("button", { class: "primary", disabled: !designers.length, onclick: (e) => makeTakes(e.target) },
           "Generate Voice"),
-        // Younger / older rewrite the description's age: a recording has none.
-        v.recorded ? null : h("button", { disabled: !designers.length, title: "3 options one age group younger (e.g. adult \u2192 young adult)",
-          onclick: (e) => makeTakes(e.target, -1) }, "\u2193 Younger"),
-        v.recorded ? null : h("button", { disabled: !designers.length, title: "3 options one age group older (e.g. young adult \u2192 adult)",
-          onclick: (e) => makeTakes(e.target, 1) }, "\u2191 Older"),
+        h("button", { type: "button", onclick: () => specEd.resetToNormal() }, "Reset to normal"),
         message ? h("span", { class: "small" }, message) : null),
       takes.length ? h("div", {}, ...takes.map((t, i) => h("div", { class: "line" },
         h("button", { onclick: () => playPath(`/api/voice-candidates/${t.id}/audio`) }, `\u25B6 Option ${i + 1}`),
@@ -2515,7 +2724,8 @@ async function openCharacterEditor(bookId, cid, opts = {}) {
     if (!voiceBox || voiceBoxFor !== c.voice) {
       voiceBox = h("div", { class: "voiceedit" });
       voiceBoxFor = c.voice;
-      openVoiceEditor(c.voice, { book: bookId, character: cid, characterName: c.name, into: voiceBox,
+      const prof = { gender: c.gender, age: c.age, ...(c.profile || {}), ...(c.profile_user || {}) };
+      openVoiceEditor(c.voice, { book: bookId, character: cid, characterName: c.name, characterProfile: prof, into: voiceBox,
         onChange: async (fresh) => { if (fresh && fresh.id) voiceBoxFor = fresh.id; await refresh(); } })
         .catch(e => voiceBox.replaceChildren(h("p", { class: "small muted" }, "Couldn't load the voice: " + e.message)));
     }

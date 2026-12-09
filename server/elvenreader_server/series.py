@@ -142,8 +142,12 @@ def seed(app: web.Application, book_id: str, script: dict, replace_generated: bo
             c["voice"] = entry["voice"]
             if entry.get("description"):
                 c["description"] = entry["description"]
+            if entry.get("voice_spec"):
+                c["voice_spec"] = copy.deepcopy(entry["voice_spec"])
         if entry.get("description") and not c.get("description"):
             c["description"] = entry["description"]
+        if entry.get("voice_spec") and not c.get("voice_spec"):
+            c["voice_spec"] = copy.deepcopy(entry["voice_spec"])
         if entry.get("role"):  # a floor: the volume's own read can raise the tier, not lower it
             c["role_series"] = entry["role"]
             c.setdefault("role", entry["role"])
@@ -252,6 +256,8 @@ def remember(app: web.Application, book_id: str, only: str | None = None) -> str
             "gender": c.get("gender", "unknown"),
             "age": c.get("age", "unknown"),
             "description": c.get("description", ""),
+            **({"voice_spec": copy.deepcopy(c["voice_spec"])} if c.get("voice_spec") else
+               {"voice_spec": copy.deepcopy(old["voice_spec"])} if old.get("voice_spec") else {}),
             "dossier": dossier or old.get("dossier", {}),
             "dossier_user": {**old.get("dossier_user", {}), **(c.get("dossier_user") or {})},
             "profile": c.get("profile") or old.get("profile", {}),

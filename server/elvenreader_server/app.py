@@ -430,14 +430,20 @@ async def design_clip(app: web.Application, engine: str, description: str, text:
 
 async def design_voice(app: web.Application, engine: str, description: str, name: str, *, text: str = "",
                        seed: int | None = None, source: str = "design", voice_id: str | None = None,
-                       language: str = "English", tries: int = DESIGN_TRIES):
-    """Create a voice from a description and lock it to the generated clip."""
+                       language: str = "English", tries: int = DESIGN_TRIES, voice_spec: dict | None = None):
+    """Create a voice from a description (and optional structured voice_spec) and lock it to the generated clip."""
     text = text or DESIGN_TEXT
     rate, pcm, seed = await design_clip(app, engine, description, text, seed, tries)
     return app[VOICES_KEY].add(
         name, wav_bytes(pcm, rate), text, language=language, instruct=description, seed=seed,
-        source=source, description=description, voice_id=voice_id,
+        source=source, description=description, voice_id=voice_id, voice_spec=voice_spec,
     )
+
+
+async def voice_spec_schema(request: web.Request) -> web.Response:
+    from .voice_spec import schema_public
+
+    return web.json_response(schema_public())
 
 
 async def voice_design(request: web.Request) -> web.Response:
@@ -445,13 +451,20 @@ async def voice_design(request: web.Request) -> web.Response:
     from .activity import touch
 
     touch(request.app, design=True)
-    description = _str(body, "description")
+    spec = None
+    if isinstance(body.get("voice_spec"), dict):
+        from .voice_spec import normalize_spec, render_prompt
+
+        spec = normalize_spec(body["voice_spec"])
+        description = render_prompt(spec)
+    else:
+        description = _str(body, "description")
     if not description:
-        return _json_error(400, "Describe the voice, e.g. 'female, young adult, warm, british accent'")
+        return _json_error(400, "Describe the voice or provide voice_spec")
     engine = _str(body, "engine") or request.app[CONFIG_KEY].voice_design_engine
     try:
         voice = await design_voice(request.app, engine, description, _str(body, "name") or description[:40],
-                                   text=_str(body, "text"), seed=body.get("seed"))
+                                   text=_str(body, "text"), seed=body.get("seed"), voice_spec=spec)
     except EngineError as exc:
         return _json_error(exc.status, exc.detail)
     return web.json_response(voice.public(), status=201)
@@ -1217,6 +1230,7 @@ def make_app(
     r.add_post("/api/engines/unload", engine_unload)
     r.add_post("/api/engines/{engine}/load", engine_load)
     r.add_get("/api/voices", voices)
+    r.add_get("/api/voice-spec", voice_spec_schema)
     r.add_post("/api/voices", voice_create)
     r.add_post("/api/voices/design", voice_design)
     r.add_delete("/api/voices/{voice}", voice_delete)
