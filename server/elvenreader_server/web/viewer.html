@@ -301,7 +301,7 @@
   .voiceedit .line input { width:auto; flex:1; min-width:8em; }
   /* Structured acoustic voice designer (fits cleanly in 460 px drawer and mobile screens). */
   .vspec { display:flex; flex-direction:column; gap:10px; margin:6px 0 8px; }
-  .vspec .vlegacy { font-size:12px; color:var(--muted); background:color-mix(in srgb, var(--line) 45%, transparent);
+  .vspec .vnote { font-size:12px; color:var(--muted); background:color-mix(in srgb, var(--line) 45%, transparent);
     border-radius:6px; padding:6px 8px; line-height:1.4; }
   .vspec .vidrow { display:flex; flex-wrap:wrap; gap:8px 10px; align-items:flex-end; }
   .vspec .vfield { display:flex; flex-direction:column; gap:3px; min-width:0; }
@@ -2245,8 +2245,7 @@ function createVoiceSpecEditor(schema, initialSpec, opts = {}) {
         h("div", {}, h("div", { class: "vgroup-lbl" }, h("span", {}, "Accent")), accentSel)));
 
     root.replaceChildren(...nonNull([
-      opts.recorded ? h("div", { class: "vlegacy" }, "Uploaded recording. Choose traits below and click Generate Voice to replace it with a designed voice.")
-        : opts.legacyDescription ? h("div", { class: "vlegacy" }, h("b", {}, "Current (legacy): "), opts.legacyDescription) : null,
+      opts.recorded ? h("div", { class: "vnote" }, "Uploaded recording. Choose traits below and click Generate Voice to replace it with a designed voice.") : null,
       h("div", { class: "vidrow" },
         h("div", { class: "vfield" }, h("span", { class: "vflbl" }, "Gender"),
           h("div", { class: "seg" }, ...schema.genders.map(g =>
@@ -2302,10 +2301,7 @@ async function openVoiceEditor(voiceId, ctx = {}) {
   const initialSpec = v.voice_spec || (ctx.characterProfile
     ? { gender: ctx.characterProfile.gender, vocal_age: ctx.characterProfile.apparent_age || ctx.characterProfile.age }
     : schema.defaults);
-  const specEd = createVoiceSpecEditor(schema, initialSpec, {
-    legacyDescription: (!v.voice_spec && !v.recorded) ? (v.instruct || v.description || "") : "",
-    recorded: v.recorded,
-  });
+  const specEd = createVoiceSpecEditor(schema, initialSpec, { recorded: v.recorded });
 
   // A voice shared with other characters is copied for this one, unless the user says otherwise. The same
   // character in other volumes of the series is this character, not another one: it keeps the voice too.

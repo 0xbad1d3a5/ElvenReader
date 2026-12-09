@@ -1254,9 +1254,9 @@ The editor has these sections, in order:
 * **Voice design**: structured **Gender** (`Male` / `Female`) and **Age** (`Child` / `Teen` / `Young` /
   `Adult` / `Mid` / `Elder`) toggles, five centered 5-point sliders (**Pitch**, **Texture**, **Pace**,
   **Intonation**, **Refinedness**), a collapsible **Style & traits** tray (showing active chips and accent
-  even while collapsed), a live read-only prompt preview, *Generate Voice*, and *Reset to normal*. Legacy
-  voices without a stored `voice_spec` show their previous description for reference (and initialize Gender
-  and Age from the character's profile). For a voice made from a recording, the panel notes it is an
+  even while collapsed), a live read-only prompt preview, *Generate Voice*, and *Reset to normal*. Voices
+  without a stored `voice_spec` initialize Gender and Age from the character's profile with scales centered
+  at Normal. For a voice made from a recording, the panel notes it is an
   uploaded recording (the `recorded` flag, set on upload and cleared when a design replaces it), or a clip
   that doesn't say the standard passage. The character panel says so too.
 * **How the recording is used** (voices made from a recording): VoxCPM2 can *carry on* from the clip
