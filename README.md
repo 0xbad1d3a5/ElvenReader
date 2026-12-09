@@ -525,15 +525,15 @@ zip library that uses the central directory (Python's `zipfile`, libzip, zip.js,
 | Entry | What |
 |---|---|
 | `mimetype` | `application/x-elvenbook` (stored, first) |
-| `manifest.json` | `format` (`elvenbook`), `format_version` (1), `id`, `title`, `author`, `language`, `series`, `volume`, `engine`, `segments`, `voiced`, `cover`, `images` (EPUB path → entry), `created`, `updated` |
+| `manifest.json` | `format` (`elvenbook`), `format_version` (1), `id`, `title`, `author`, `language`, `series`, `volume`, `engine`, `segments`, `voiced` (distinct voiced passages), `voiced_characterized`, `voiced_base`, `cover`, `images` (EPUB path → entry), `created`, `updated` |
 | `text/book.json` | Chapters: `title`, `paragraphs`, `quotes` (`[id, paragraph, start, end]`), `images` (paragraph → EPUB paths, shown before it), `end_images` |
 | `images/…` | The pictures, and `images/cover.jpg` |
 | `analysis/script.json` | `characters` (name, aliases, role, profile, `voice`…), `lines` (quote id → `speaker`, `delivery` (approved tags, `delivery.py`), `conf`, `alts`, `dodds` (each delivery tag the model gave with its probability), `say`: how the quotation is read when it has words spelled the way they sound or written sounds, marked `{kind\|written}`), `narration` (`[chapter, paragraph, character]`: who narrates from there) |
 | `analysis/segments.jsonl` | The spoken passages in reading order, as the reader plays them: `id`, `chapter`, `paragraph`, `start`/`end` in the paragraph, `kind` (`narration`/`quote`), `text` (as spoken: a quotation's `say` when it has one), `speaker`, `voice`, `delivery`, `pause_ms` (silence after it), `speakable` |
 | `analysis/pronunciations.json` | The pronunciation fixes that apply to the book |
 | `voices/<id>.json`, `.wav` | Each voice the book uses: name, description, transcript, seed, reference clip |
-| `audio/index.json` | Passage id → `entry`, `duration`, `rate`, `bitrate` (`64k`), `voice`, `engine`, `key` (the cache key), `content` |
-| `audio/c<chapter>/<id>.opus` | Speech, Ogg Opus mono 64 kbit/s, one file per passage (about 29 MB per hour, single-encoded and served directly without transcoding) |
+| `audio/index.json` | Passage id → `entry`, `duration`, `rate`, `bitrate` (`64k`), `voice`, `engine`, `key` (the cache key), `content`; plus `<id>:base` (with `segment`, `variant: "base"`) when a passage also has base-narrator audio (Characterization disabled) that differs from its characterized audio |
+| `audio/c<chapter>/<id>.opus` | Speech, Ogg Opus mono 64 kbit/s, one file per passage (about 29 MB per hour, single-encoded and served directly without transcoding); optional `<id>.base.opus` alongside it for base-narrator playback when it differs |
 | `source/book.epub` | The original EPUB |
 | `x-server/…` | The server's own records, so importing loses nothing; readers ignore `x-*` (`script.json`, `meta.json`, `bookmarks.json`: each user's place) |
 
@@ -681,7 +681,9 @@ with `scripts\add_scene_breaks.py --narration`.
 * **Reading controls:** three square buttons float at the bottom middle of the text: **▶/■** plays
   from where you are or stops, the **person** button picks the narrator voice (updates the site default
   across books and devices for the admin, or per browser across books for other users; ✓ marks the
-  current one), and **⛶ Reading mode** (or the F key) goes full screen
+  current one) and toggles **Characterization** (*Enabled* / *Disabled*: when disabled, character
+  highlights, speaker chips and cast colours turn grey and the whole book is read in the selected
+  narrator voice only, kept per browser), and **⛶ Reading mode** (or the F key) goes full screen
   with just the text and these buttons, which then fade when you don't move; there its corners turn
   inward to leave (Esc, or leaving full screen, also ends it). An error while playing shows just above them.
 * **Screen on while reading aloud:** the sun at the top right, on unless you turn it off (kept per

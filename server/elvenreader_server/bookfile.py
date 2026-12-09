@@ -15,8 +15,10 @@ another client. Layout (a zip, written append-only; see zipappend.py):
     analysis/segments.jsonl       the spoken units in reading order (see segments())
     analysis/pronunciations.json  the pronunciation entries that apply to the book
     voices/<id>.json, <id>.wav    every voice the book uses: description, reference clip and its transcript
-    audio/index.json              {segment id: {entry, duration, rate, bitrate, voice, engine, key, content}}
+    audio/index.json              {segment id: {entry, duration, rate, bitrate, voice, engine, key, content},
+                                   "<id>:base": {..., segment, variant: "base"} when base narrator audio differs}
     audio/c<chapter>/<id>.opus    speech made so far, Ogg Opus mono 64 kbit/s, one clip per segment
+    audio/c<chapter>/<id>.base.opus  optional base-narrator clip (characterization disabled) when it differs
     source/book.epub              the original EPUB
     x-server/script.json, meta.json   the server's own records, so an import loses nothing; readers ignore x-*
 
@@ -51,6 +53,7 @@ SUFFIX = ".elvenbook"
 MIMETYPE = b"application/x-elvenbook"
 FORMAT = "elvenbook"
 FORMAT_VERSION = 1
+BASE_SUFFIX = ":base"
 CLIPS_PER_COMMIT = 300
 COMPACT_MIN_DEAD = 16 << 20
 COMPACT_DEAD_SHARE = 0.25
@@ -66,6 +69,24 @@ _WRITING = ("running", "casting")  # a queued book doesn't change until its anal
 
 def _json_bytes(obj) -> bytes:
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def _segment_id(index_key: str, entry: dict | None = None) -> str:
+    if entry and entry.get("segment"):
+        return str(entry["segment"])
+    return index_key[:-len(BASE_SUFFIX)] if index_key.endswith(BASE_SUFFIX) else index_key
+
+
+def _is_base_entry(index_key: str, entry: dict | None = None) -> bool:
+    return (entry is not None and entry.get("variant") == "base") or index_key.endswith(BASE_SUFFIX)
+
+
+def _voiced_counts(index: dict) -> tuple[int, int, int]:
+    """(distinct voiced segments, characterized clips, base-narrator clips)."""
+    distinct = {_segment_id(k, v) for k, v in index.items()}
+    base = sum(1 for k, v in index.items() if _is_base_entry(k, v))
+    characterized = len(index) - base
+    return len(distinct), characterized, base
 
 
 # ---------------------------------------------------------------- segments
@@ -186,23 +207,31 @@ class Renderer:
     def voice(self, voice_id: str | None):
         return self.get(voice_id) or self.default
 
-    def render(self, seg: dict) -> Render | None:
+    def _render(self, seg: dict, *, base: bool) -> Render | None:
         from .app import line_tuning, synthesis_key
         from .pronunciation import apply
 
         text = clean_text(seg["text"])
-        voice = self.voice(seg.get("voice"))
+        voice = self.default if base else self.voice(seg.get("voice"))
         if self.spec is None or voice is None or not is_speakable(text) or len(text) > MAX_TEXT_CHARS:
             return None
         engine_id = self.cfg.default_engine
         spec = self.specs[engine_id]
         final = apply(engine_text(spec, text), self.entries, self.formats.get(spec.phonemes))
-        delivery = ((seg.get("delivery") or "").strip() or None) if spec.delivery else None
-        tuning = line_tuning(self.cfg, engine_id, spec, seg)
+        delivery = None if base else (((seg.get("delivery") or "").strip() or None) if spec.delivery else None)
+        tuning = line_tuning(self.cfg, engine_id, spec, {} if base else seg)
         key = synthesis_key(self.cfg, engine_id, spec, voice, final, self.language, delivery, voice.seed, tuning)
         content = hashlib.sha256(_json_bytes([final, voice.fingerprint, delivery, self.language]
                                              + ([tuning] if tuning else []))).hexdigest()[:16]
         return Render(key, content, voice, engine_id)
+
+    def render(self, seg: dict) -> Render | None:
+        return self._render(seg, base=False)
+
+    def render_base(self, seg: dict) -> Render | None:
+        """How /api/tts renders `seg` with characterization disabled: default narrator voice, no delivery,
+        default tuning."""
+        return self._render(seg, base=True)
 
 
 # ---------------------------------------------------------------- audio
@@ -380,15 +409,91 @@ def sync(app: web.Application, book_id: str, max_clips: int = CLIPS_PER_COMMIT, 
         put("analysis/pronunciations.json", _json_bytes([e.to_json() for e in renderer.entries]))
         segs = segments(book, public)
         renders = []
+        base_renders = []
         for seg in segs:
             r = renderer.render(seg)
+            r_base = renderer.render_base(seg)
+            if r_base is not None and r is not None and r_base.key == r.key:
+                r_base = None  # plain narration already matches base narrator: no duplicate slot
             voice = r.voice if r else renderer.voice(seg.get("voice"))
             seg["voice"] = voice.id if voice else None  # the voice it is read in (the default when none is set)
             seg["speakable"] = is_speakable(clean_text(seg["text"]))
             renders.append(r)
+            base_renders.append(r_base)
         put("analysis/segments.jsonl", b"".join(_json_bytes(s) + b"\n" for s in segs))
 
-        used = {s["voice"] for s in segs if s.get("voice")} | {c["voice"] for c in public["characters"] if c.get("voice")}
+        index = json.loads(z.read("audio/index.json")) if "audio/index.json" in z else {}
+        cache = app[CACHE_KEY]
+        new_index: dict[str, dict] = {}
+        clips, more, encode_error = 0, False, None
+
+        def sync_slot(slot_key: str, seg: dict, r: Render | None, *, base: bool) -> None:
+            nonlocal clips, more, encode_error
+            old = index.get(slot_key)
+            if old is not None and old.get("entry") not in z:
+                old = None
+            if r is None:
+                if (renderer.spec is None or keep_audio) and old is not None:
+                    new_index[slot_key] = old  # the speech model is unknown here, or the analysis isn't done
+                return
+            if old is not None and old.get("key") == r.key:
+                new_index[slot_key] = old
+                return
+            if encode_error is None and cache.has(r.key):
+                if clips >= max_clips:
+                    more = True
+                    if old is not None:
+                        new_index[slot_key] = old
+                    return
+                name = f"audio/c{seg['chapter']}/{seg['id']}.base.opus" if base else f"audio/c{seg['chapter']}/{seg['id']}.opus"
+                extra = {"segment": seg["id"], "variant": "base"} if base else {}
+                # Prefer already-encoded 64k Opus from cache so each clip is only encoded once.
+                got_opus = cache.peek_opus(r.key)
+                if got_opus is not None:
+                    rate, duration_s, data = got_opus
+                    writes[name] = (data, False)
+                    new_index[slot_key] = {"entry": name, "duration": round(duration_s, 3), "rate": rate,
+                                           "bitrate": OPUS_BITRATE, "voice": r.voice.id, "engine": r.engine,
+                                           "key": r.key, "content": r.content, **extra}
+                    clips += 1
+                    return
+                got = cache.peek(r.key)
+                if got is not None:
+                    rate, pcm = got
+                    if cfg.level_speech:  # clips cached before levelling (or evening out) existed
+                        pcm = normalize(pcm, rate, None if base else seg.get("delivery"))
+                    try:
+                        data = encode_opus(pcm, rate)
+                    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                        encode_error = str(exc)
+                        logger.warning("%s: speech not stored: %s", book_id, exc)
+                    else:
+                        writes[name] = (data, False)
+                        new_index[slot_key] = {"entry": name, "duration": round(len(pcm) / 2 / rate, 3), "rate": rate,
+                                               "bitrate": OPUS_BITRATE, "voice": r.voice.id, "engine": r.engine,
+                                               "key": r.key, "content": r.content, **extra}
+                        clips += 1
+                        return
+            if old is not None and (old.get("content") == r.content or keep_audio):
+                # Made with other settings: still the right words in the right voice. Or the book is being
+                # analysed again: the line will likely come back as it was.
+                new_index[slot_key] = old
+
+        for seg, r, r_base in zip(segs, renders, base_renders):
+            sync_slot(seg["id"], seg, r, base=False)
+            if r_base is not None or f"{seg['id']}{BASE_SUFFIX}" in index:
+                sync_slot(f"{seg['id']}{BASE_SUFFIX}", seg, r_base, base=True)
+        live = {v["entry"] for v in new_index.values()}
+        if keep_audio:  # clips of segments the new analysis has (for now) merged or split stay too
+            new_index.update({sid: v for sid, v in index.items()
+                              if sid not in new_index and v.get("entry") in z and v["entry"] not in live})
+            live = {v["entry"] for v in new_index.values()}
+
+        used = (
+            {s["voice"] for s in segs if s.get("voice")}
+            | {c["voice"] for c in public["characters"] if c.get("voice")}
+            | {v["voice"] for v in new_index.values() if v.get("voice")}
+        )
         voice_entries, voice_files = set(), []
         for vid in sorted(used):
             v = renderer.get(vid)
@@ -402,68 +507,9 @@ def sync(app: web.Application, book_id: str, max_clips: int = CLIPS_PER_COMMIT, 
                 writes[jname] = (vjson, True)
                 writes[wname] = (v.wav_path.read_bytes(), False)
         deletes = {n for n in z.names() if n.startswith("voices/") and n not in voice_entries}
-
-        index = json.loads(z.read("audio/index.json")) if "audio/index.json" in z else {}
-        cache = app[CACHE_KEY]
-        new_index: dict[str, dict] = {}
-        clips, more, encode_error = 0, False, None
-        for seg, r in zip(segs, renders):
-            old = index.get(seg["id"])
-            if old is not None and old.get("entry") not in z:
-                old = None
-            if r is None:
-                if (renderer.spec is None or keep_audio) and old is not None:
-                    new_index[seg["id"]] = old  # the speech model is unknown here, or the analysis isn't done
-                continue
-            if old is not None and old.get("key") == r.key:
-                new_index[seg["id"]] = old
-                continue
-            if encode_error is None and cache.has(r.key):
-                if clips >= max_clips:
-                    more = True
-                    if old is not None:
-                        new_index[seg["id"]] = old
-                    continue
-                # Prefer already-encoded 64k Opus from cache so each clip is only encoded once.
-                got_opus = cache.peek_opus(r.key)
-                if got_opus is not None:
-                    rate, duration_s, data = got_opus
-                    name = f"audio/c{seg['chapter']}/{seg['id']}.opus"
-                    writes[name] = (data, False)
-                    new_index[seg["id"]] = {"entry": name, "duration": round(duration_s, 3), "rate": rate,
-                                            "bitrate": OPUS_BITRATE, "voice": r.voice.id, "engine": r.engine,
-                                            "key": r.key, "content": r.content}
-                    clips += 1
-                    continue
-                got = cache.peek(r.key)
-                if got is not None:
-                    rate, pcm = got
-                    if cfg.level_speech:  # clips cached before levelling (or evening out) existed
-                        pcm = normalize(pcm, rate, seg.get("delivery"))
-                    try:
-                        data = encode_opus(pcm, rate)
-                    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
-                        encode_error = str(exc)
-                        logger.warning("%s: speech not stored: %s", book_id, exc)
-                    else:
-                        name = f"audio/c{seg['chapter']}/{seg['id']}.opus"
-                        writes[name] = (data, False)
-                        new_index[seg["id"]] = {"entry": name, "duration": round(len(pcm) / 2 / rate, 3), "rate": rate,
-                                                "bitrate": OPUS_BITRATE, "voice": r.voice.id, "engine": r.engine,
-                                                "key": r.key, "content": r.content}
-                        clips += 1
-                        continue
-            if old is not None and (old.get("content") == r.content or keep_audio):
-                # Made with other settings: still the right words in the right voice. Or the book is being
-                # analysed again: the line will likely come back as it was.
-                new_index[seg["id"]] = old
-        live = {v["entry"] for v in new_index.values()}
-        if keep_audio:  # clips of segments the new analysis has (for now) merged or split stay too
-            new_index.update({sid: v for sid, v in index.items()
-                              if sid not in new_index and v.get("entry") in z and v["entry"] not in live})
-            live = {v["entry"] for v in new_index.values()}
         deletes |= {v["entry"] for v in index.values() if v.get("entry") in z and v["entry"] not in live}
         put("audio/index.json", _json_bytes(new_index))
+        voiced, voiced_characterized, voiced_base = _voiced_counts(new_index)
 
         if writes or deletes:
             info = series_info(app, book_id)
@@ -476,7 +522,8 @@ def sync(app: web.Application, book_id: str, max_clips: int = CLIPS_PER_COMMIT, 
                 "format": FORMAT, "format_version": FORMAT_VERSION, "id": book_id,
                 "title": book.get("title", ""), "author": book.get("author", ""), "language": book.get("language", ""),
                 "series": info["series"], "volume": info["volume"], "engine": renderer.engine_id,
-                "segments": len(segs), "voiced": len(new_index),
+                "segments": len(segs), "voiced": voiced,
+                "voiced_characterized": voiced_characterized, "voiced_base": voiced_base,
                 "cover": "images/cover.jpg" if cover is not None else None, "images": images,
                 "created": created or now, "updated": now,
             }
@@ -485,7 +532,8 @@ def sync(app: web.Application, book_id: str, max_clips: int = CLIPS_PER_COMMIT, 
         compacted = bool(z.size) and z.dead > max(COMPACT_MIN_DEAD, z.size * COMPACT_DEAD_SHARE) and z.compact()
         st.readers.pop(book_id, None)
         st.voice_files[book_id] = voice_files
-        return {"written": len(writes), "deleted": len(deletes), "clips": clips, "voiced": len(new_index),
+        return {"written": len(writes), "deleted": len(deletes), "clips": clips, "voiced": voiced,
+                "voiced_characterized": voiced_characterized, "voiced_base": voiced_base,
                 "segments": len(segs), "more": more, "size": z.size, "dead": z.dead, "generation": z.generation,
                 "compacted": compacted, **({"error": encode_error} if encode_error else {})}
 
@@ -510,37 +558,46 @@ def forget(app: web.Application, book_id: str, segment_ids, *, compact: bool = F
     if book is not None:
         renderer = Renderer(app, book_id, book)
         for seg in segments(book, ScriptStore.public(store.script(book_id))):
-            if (drop_all or seg["id"] in wanted_set) and (r := renderer.render(seg)) is not None and app[CACHE_KEY].has(r.key):
-                app[CACHE_KEY].discard(r.key)
+            if not (drop_all or seg["id"] in wanted_set):
+                continue
+            hit = False
+            for r in (renderer.render(seg), renderer.render_base(seg)):
+                if r is not None and app[CACHE_KEY].has(r.key):
+                    app[CACHE_KEY].discard(r.key)
+                    hit = True
+            if hit:
                 cached.append(seg["id"])
     with st.lock(book_id):
         if not path.exists():
             return cached
         z = AppendZip.open(path)
         index = json.loads(z.read("audio/index.json")) if "audio/index.json" in z else {}
-        gone = list(index) if drop_all else [sid for sid in wanted if sid in index]
+        gone = list(index) if drop_all else [k for k, v in index.items() if _segment_id(k, v) in wanted_set]
         if not gone:
             if compact and z.dead > 0:
                 z.compact()
                 st.readers.pop(book_id, None)
             return cached
-        for sid in gone:
-            app[CACHE_KEY].discard(index[sid]["key"])
+        for k in gone:
+            app[CACHE_KEY].discard(index[k]["key"])
         gone_set = set(gone)
-        kept = {} if drop_all else {sid: v for sid, v in index.items() if sid not in gone_set}
+        kept = {} if drop_all else {k: v for k, v in index.items() if k not in gone_set}
         live = {v.get("entry") for v in kept.values()}
-        deletes = {index[sid]["entry"] for sid in gone if index[sid].get("entry") in z} - live
+        deletes = {index[k]["entry"] for k in gone if index[k].get("entry") in z} - live
         writes = {"audio/index.json": (_json_bytes(kept), True)}
         if "manifest.json" in z:
             manifest = json.loads(z.read("manifest.json"))
-            manifest.update(voiced=len(kept), updated=round(time.time()))
+            voiced, voiced_characterized, voiced_base = _voiced_counts(kept)
+            manifest.update(voiced=voiced, voiced_characterized=voiced_characterized,
+                            voiced_base=voiced_base, updated=round(time.time()))
             writes["manifest.json"] = (json.dumps(manifest, ensure_ascii=False, indent=1).encode("utf-8"), True)
         z.commit(writes, deletes, meta={"format": FORMAT})
         if (compact and z.dead > 0) or (z.size and z.dead > max(COMPACT_MIN_DEAD, z.size * COMPACT_DEAD_SHARE)):
             z.compact()
         st.readers.pop(book_id, None)
-    logger.info("%s: speech of %d passage(s) forgotten; made again when played", book_id, len(gone))
-    return list(dict.fromkeys(cached + gone))
+    gone_segments = [_segment_id(k, index[k]) for k in gone]
+    logger.info("%s: speech of %d passage(s) forgotten; made again when played", book_id, len(set(gone_segments)))
+    return list(dict.fromkeys(cached + gone_segments))
 
 
 def sync_all(app: web.Application, book_id: str) -> dict:
@@ -751,8 +808,11 @@ async def file_status(request: web.Request) -> web.Response:
     def read() -> dict:
         z = AppendZip.open(path)
         manifest = json.loads(z.read("manifest.json")) if "manifest.json" in z else {}
+        voiced = manifest.get("voiced", 0)
         return {"exists": True, "path": str(path), "size": z.size, "dead": z.dead, "generation": z.generation,
-                "segments": manifest.get("segments", 0), "voiced": manifest.get("voiced", 0),
+                "segments": manifest.get("segments", 0), "voiced": voiced,
+                "voiced_characterized": manifest.get("voiced_characterized", voiced),
+                "voiced_base": manifest.get("voiced_base", 0),
                 "updated": manifest.get("updated")}
 
     try:

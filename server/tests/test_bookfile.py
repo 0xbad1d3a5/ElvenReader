@@ -622,3 +622,119 @@ async def test_forget_all_clears_opus_cache_and_compacts_elvenbook(client, tmp_p
     for seg in segs[:3]:
         resp = await client.post("/api/tts", json={**unit_request(seg), "format": "opus", "sentence_pause_ms": 0}, headers=AUTH)
         assert resp.status == 200 and resp.headers["X-Cache"] == "miss"
+
+
+async def test_elvenbook_stores_characterized_and_base_narrator_clips_side_by_side(client, tmp_path, monkeypatch):
+    from elvenreader_server import app as app_module
+    from elvenreader_server import audio
+
+    encode_calls = 0
+    decode_calls = 0
+
+    async def fake_encode_audio(pcm: bytes, rate: int, fmt: str) -> tuple[bytes, str]:
+        nonlocal encode_calls
+        encode_calls += 1
+        return b"OggS-64K-" + pcm, audio.OPUS_CONTENT_TYPE
+
+    def fail_encode_opus(pcm: bytes, rate: int) -> bytes:
+        raise AssertionError("bookfile.sync should reuse cached .opus without re-encoding")
+
+    def fail_decode_opus(data: bytes, rate: int) -> bytes:
+        nonlocal decode_calls
+        decode_calls += 1
+        raise AssertionError("direct opus passthrough should never call decode_opus")
+
+    monkeypatch.setattr(app_module, "encode_audio", fake_encode_audio)
+    monkeypatch.setattr(bookfile, "encode_opus", fail_encode_opus)
+    monkeypatch.setattr(bookfile, "decode_opus", fail_decode_opus)
+
+    app = client.server.app
+    app[CONFIG_KEY].default_voice = "nar"
+    segs = bookfile.segments(BOOK, public())
+    quote_seg = segs[1]  # c0p1q0: Anna, delivery="warm"
+    first_person_seg = segs[0]  # c0p0n0: Bob (first-person narrator)
+
+    char_req = {**unit_request(quote_seg), "format": "opus", "sentence_pause_ms": 0}
+    base_req = {"text": quote_seg["text"], "book": BOOK_ID, "language": "English",
+                "voice": "nar", "format": "opus", "sentence_pause_ms": 0}
+    fp_char_req = {**unit_request(first_person_seg), "format": "opus", "sentence_pause_ms": 0}
+    fp_base_req = {"text": first_person_seg["text"], "book": BOOK_ID, "language": "English",
+                   "voice": "nar", "format": "opus", "sentence_pause_ms": 0}
+
+    # Synthesize characterized + base clips for both dialogue and first-person narration.
+    char_bytes = await (await client.post("/api/tts", json=char_req, headers=AUTH)).read()
+    base_bytes = await (await client.post("/api/tts", json=base_req, headers=AUTH)).read()
+    fp_char_bytes = await (await client.post("/api/tts", json=fp_char_req, headers=AUTH)).read()
+    fp_base_bytes = await (await client.post("/api/tts", json=fp_base_req, headers=AUTH)).read()
+    assert encode_calls == 4
+
+    r = bookfile.sync(app, BOOK_ID)
+    assert r["clips"] == 4
+    # Distinct voiced segments is 2 (never double-counted above len(segs)).
+    assert r["voiced"] == 2 and r["voiced"] <= r["segments"]
+    assert r["voiced_characterized"] == 2 and r["voiced_base"] == 2
+
+    path = tmp_path / "books" / BOOK_ID / "book.elvenbook"
+    with zipfile.ZipFile(path) as z:
+        manifest = json.loads(z.read("manifest.json"))
+        assert manifest["voiced"] == 2
+        assert manifest["voiced_characterized"] == 2 and manifest["voiced_base"] == 2
+        index = json.loads(z.read("audio/index.json"))
+        assert set(index) == {"c0p0n0", "c0p0n0:base", "c0p1q0", "c0p1q0:base"}
+        assert index["c0p1q0"]["entry"] == "audio/c0/c0p1q0.opus"
+        assert index["c0p1q0:base"]["entry"] == "audio/c0/c0p1q0.base.opus"
+        assert index["c0p1q0:base"]["segment"] == "c0p1q0" and index["c0p1q0:base"]["variant"] == "base"
+        assert index["c0p1q0:base"]["voice"] == "nar" and index["c0p1q0:base"]["bitrate"] == "64k"
+        assert z.read(index["c0p1q0"]["entry"]) == char_bytes
+        assert z.read(index["c0p1q0:base"]["entry"]) == base_bytes
+        assert z.read(index["c0p0n0"]["entry"]) == fp_char_bytes
+        assert z.read(index["c0p0n0:base"]["entry"]) == fp_base_bytes
+        # Default narrator voice used by base clips is bundled in voices/.
+        assert {"voices/nar.json", "voices/nar.wav"} <= set(z.namelist())
+
+    status = await (await client.get(f"/api/books/{BOOK_ID}/file", headers=AUTH)).json()
+    assert status["voiced"] == 2 and status["voiced_characterized"] == 2 and status["voiced_base"] == 2
+
+    # Evict cache: both characterized and base clips serve directly from .elvenbook with zero ffmpeg calls.
+    shutil.rmtree(tmp_path / "cache")
+    (tmp_path / "cache").mkdir()
+    app[CACHE_KEY]._size = None
+    resp_c = await client.post("/api/tts", json=char_req, headers=AUTH)
+    assert resp_c.status == 200 and resp_c.headers["X-Cache"] == "file" and await resp_c.read() == char_bytes
+    resp_b = await client.post("/api/tts", json=base_req, headers=AUTH)
+    assert resp_b.status == 200 and resp_b.headers["X-Cache"] == "file" and await resp_b.read() == base_bytes
+    assert encode_calls == 4 and decode_calls == 0
+
+    # Plain third-person narration (same voice/delivery/tuning as base) must NOT create a duplicate :base slot.
+    store = app[DRAMA_STORE_KEY]
+    script_3p = json.loads(json.dumps(SCRIPT))
+    script_3p["narration"] = []  # third-person narration -> uses default voice "nar"
+    store.save_script(BOOK_ID, script_3p)
+    plain_seg = bookfile.segments(BOOK, store.public(script_3p))[0]  # c0p0n0, voice=None -> "nar"
+    resp_p = await client.post("/api/tts", json={"text": plain_seg["text"], "book": BOOK_ID, "language": "English",
+                                                 "voice": "nar", "format": "opus", "sentence_pause_ms": 0}, headers=AUTH)
+    assert resp_p.status == 200
+    bookfile.sync(app, BOOK_ID)
+    with zipfile.ZipFile(path) as z:
+        index = json.loads(z.read("audio/index.json"))
+        assert "c0p0n0" in index and "c0p0n0:base" not in index
+        assert "c0p1q0" in index and "c0p1q0:base" in index
+
+    # Forgetting one segment drops BOTH its characterized and base clips (and both cache keys).
+    resp_f = await client.post(f"/api/books/{BOOK_ID}/file/forget", json={"segments": ["c0p1q0"]}, headers=AUTH)
+    assert (await resp_f.json()) == {"forgotten": ["c0p1q0"]}
+    with zipfile.ZipFile(path) as z:
+        index = json.loads(z.read("audio/index.json"))
+        assert "c0p1q0" not in index and "c0p1q0:base" not in index and "c0p0n0" in index
+        assert not any(n.endswith("c0p1q0.opus") or n.endswith("c0p1q0.base.opus") for n in z.namelist())
+        manifest = json.loads(z.read("manifest.json"))
+        assert manifest["voiced"] == 1 and manifest["voiced_characterized"] == 1 and manifest["voiced_base"] == 0
+    assert (await client.post("/api/tts", json=char_req, headers=AUTH)).headers["X-Cache"] == "miss"
+    assert (await client.post("/api/tts", json=base_req, headers=AUTH)).headers["X-Cache"] == "miss"
+
+    # Forgetting all drops everything and compacts cleanly.
+    bookfile.sync(app, BOOK_ID)
+    resp_all = await client.post(f"/api/books/{BOOK_ID}/file/forget", json={"all": True}, headers=AUTH)
+    assert set((await resp_all.json())["forgotten"]) == {"c0p0n0", "c0p1q0"}
+    status = await (await client.get(f"/api/books/{BOOK_ID}/file", headers=AUTH)).json()
+    assert status["voiced"] == 0 and status["voiced_characterized"] == 0 and status["voiced_base"] == 0 and status["dead"] == 0

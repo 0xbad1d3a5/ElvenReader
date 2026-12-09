@@ -267,6 +267,20 @@
     vertical-align:var(--meter-shift, 0px); display:inline-block; width:1ch; text-align:center; }
   .tag.unsure > .meter { color:#e0a030; opacity:1; }
   .tag.unsure { border-style:dashed; border-color:#e0a030 !important; }
+  /* Characterization disabled: turn character highlights, speaker chips, character narration headers and cast rows gray. */
+  #app.no-char .q { background:color-mix(in srgb, var(--muted) 12%, transparent) !important;
+    box-shadow:inset 0 -2px 0 color-mix(in srgb, var(--muted) 45%, transparent) !important; }
+  #app.no-char .q.cur { background:var(--hl) !important; }
+  #app.no-char .q.dim { background:none !important; box-shadow:none !important; }
+  #app.no-char .tag { background:color-mix(in srgb, var(--muted) 18%, transparent) !important;
+    border-color:color-mix(in srgb, var(--muted) 45%, transparent) !important;
+    box-shadow:inset 3px 0 0 var(--muted) !important; color:var(--muted) !important; }
+  #app.no-char .tag i, #app.no-char .tag .meter, #app.no-char .tag.unsure > .meter { color:var(--muted) !important; }
+  #app.no-char .tag.unsure { border-color:color-mix(in srgb, var(--muted) 55%, transparent) !important; }
+  #app.no-char p.narrated, #app.no-char p.narrated b { color:var(--muted) !important; }
+  #app.no-char p.narrated { opacity:.75; }
+  #app.no-char #cast .char:not(.narrator-row) { color:var(--muted); opacity:.7; }
+  #app.no-char #cast .char:not(.narrator-row) .sw { background:var(--muted) !important; }
   .odds { display:flex; flex-wrap:wrap; gap:6px; margin:4px 0 8px; }
   .odds button { font-size:12px; padding:2px 8px; }
   .flagbtn { color:#e06c5a; }
@@ -595,6 +609,7 @@ function keepAlive() {
    fall back to a hidden video playing the 48 kHz silence loop only when Wake Lock is unavailable or rejected
    on a visible page (e.g. plain http:// on LAN). */
 const SCREEN_ON_KEY = "elvenreader-screen-on";
+const CHAR_KEY = "elvenreader-characterization";
 const keepScreenOn = () => localStorage.getItem(SCREEN_ON_KEY) !== "0";
 let awakeVideo = null, wakeLock = null, wakeLockPending = false, screenAwakeWanted = false;
 function awakeVideoFallback(on) {
@@ -2575,11 +2590,13 @@ async function bookView(id) {
   const st = {
     id, book: null, script: null, voices: [], engines: [], chapter: 0,
     narrator: savedNarrator,
+    characterization: localStorage.getItem(CHAR_KEY) !== "0",
     units: [], playing: -1, audio: new Audio(), fetches: new Map(), session: null, pictures: {},
     tierHi: localStorage.getItem("tierHi") || "",
   };
   PLAYERS.add(st.audio);
   const app = $("#app");
+  app.classList.toggle("no-char", !st.characterization);
   app.replaceChildren(h("p", { style: { padding: "20px" } }, "Loading\u2026"));
   let mark = {};
   try {
@@ -2842,7 +2859,7 @@ async function bookView(id) {
     const list = nonNull(groups);
     // The book's narrator first (third-person narration, and the passages no character narrates): same voice as the 👤 button.
     const voice = st.narrator || st.defaultVoice;
-    const narratorRow = !q || "narrator".includes(q) ? h("div", { class: "char", title: "The narrator's voice: click to change",
+    const narratorRow = !q || "narrator".includes(q) ? h("div", { class: "char narrator-row", title: "The narrator's voice: click to change",
         onclick: (e) => narratorMenu(e.currentTarget) },
       h("span", { class: "sw", style: { background: "var(--muted)" } }),
       h("span", { class: "nm" }, "Narrator", h("span", { class: "small muted" }, " \u00b7 " + voiceName(voice))),
@@ -2880,6 +2897,9 @@ async function bookView(id) {
 
   // The narrator's voice (server default for the admin; browser-wide for other users): the 👤 button's menu.
   const narratorVoices = () => st.voices.filter(v => v.source !== "character");
+  function renderCharacterization() {
+    app.classList.toggle("no-char", !st.characterization);
+  }
   function renderSelectors() {
     const narrators = narratorVoices();
     // A browser-saved narrator that no longer exists (deleted) falls back to the server default.
@@ -2890,7 +2910,9 @@ async function bookView(id) {
     }
     const active = st.narrator || st.defaultVoice;
     const b = $("#narratorBtn");
-    if (b) b.title = active ? "Narrator voice: " + voiceName(active) : "Narrator voice";
+    if (b) b.title = (active ? "Narrator voice: " + voiceName(active) : "Narrator voice")
+      + (st.characterization ? "" : " (characterization off)");
+    renderCharacterization();
   }
   // The voice names in the text's "Narrated by …" lines, once the voices are known or the narrator changes (in place:
   // rendering the text again would stop playback).
@@ -2952,8 +2974,21 @@ async function bookView(id) {
       localStorage.removeItem("narrator:" + st.id);
       flushAudio(); renderSelectors(); renderCast(); renderVoiceNames();
     };
+    const toggleCharacterization = () => {
+      st.characterization = !st.characterization;
+      if (st.characterization) localStorage.removeItem(CHAR_KEY);
+      else localStorage.setItem(CHAR_KEY, "0");
+      renderCharacterization(); renderSelectors(); renderCast(); renderVoiceNames();
+      flushAudio();
+    };
     popMenu(anchor, [{ label: "Narrator voice" },
-      ...narratorVoices().map(v => ({ text: v.name, on: active === v.id, run: () => pick(v.id) }))]);
+      ...narratorVoices().map(v => ({ text: v.name, on: active === v.id, run: () => pick(v.id) })),
+      "-",
+      { label: "Characterization" },
+      { text: st.characterization ? "Enabled" : "Disabled", on: st.characterization,
+        title: st.characterization ? "Click to read the whole book in the narrator voice only"
+          : "Click to restore individual character voices and deliveries",
+        run: toggleCharacterization }]);
   }
 
   function gotoChapter(i) {
@@ -3209,10 +3244,15 @@ async function bookView(id) {
     const req = { text: u.text, book: st.id, sentence_pause_ms: 0, reader, seq, playing };
     if (st.language) req.language = st.language;
     if (TTS_FORMAT) req.format = TTS_FORMAT;
-    if (u.voice || st.narrator) req.voice = u.voice || st.narrator;
-    if (u.delivery) req.delivery = u.delivery;
-    if (u.guidance != null) req.guidance = u.guidance;
-    if (u.temperature != null) req.temperature = u.temperature;
+    if (st.characterization) {
+      if (u.voice || st.narrator) req.voice = u.voice || st.narrator;
+      if (u.delivery) req.delivery = u.delivery;
+      if (u.guidance != null) req.guidance = u.guidance;
+      if (u.temperature != null) req.temperature = u.temperature;
+    } else {
+      const narratorVoice = st.narrator || st.defaultVoice;
+      if (narratorVoice) req.voice = narratorVoice;
+    }
     return req;
   }
 
