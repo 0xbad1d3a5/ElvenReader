@@ -795,3 +795,82 @@ async def test_narrator_queue_defaults_to_series_order_and_respects_manual_order
     assert pending_after[-2:] == ["ov1", "ov3"]
 
 
+async def test_voice_book_narrator_length_bucketing_and_pipelining(aiohttp_server, tmp_path, monkeypatch):
+    import asyncio
+    import base64
+
+    add_narrator_voices(tmp_path)
+    monkeypatch.setattr(bookfile, "encode_opus", lambda pcm, rate: b"OggS-P-" + pcm[:32])
+
+    # Interleave very short and much longer paragraphs so length-bucketing must reorder within the window.
+    paragraphs = [
+        "Long paragraph zero " + ("alpha beta gamma " * 10),
+        "Short one.",
+        "Long paragraph two " + ("delta epsilon zeta " * 10),
+        "Short three.",
+        "Long paragraph four " + ("eta theta iota " * 10),
+        "Short five.",
+        "Long paragraph six " + ("kappa lambda mu " * 10),
+        "Short seven.",
+    ]
+    piped_book = {
+        "title": "Pipelined Book",
+        "author": "Author",
+        "language": "en",
+        "chapters": [{"title": "Ch 1", "paragraphs": paragraphs, "quotes": []}],
+    }
+
+    batch_calls: list[list[str]] = []
+    active = 0
+    peak_active = 0
+
+    async def fake_batch_speech(request: web.Request) -> web.Response:
+        nonlocal active, peak_active
+        body = await request.json()
+        texts = body["input"]
+        batch_calls.append(texts)
+        active += 1
+        peak_active = max(peak_active, active)
+        try:
+            await asyncio.sleep(0.04)
+            audio_b64 = [base64.b64encode(wav_bytes(b"\x11\x00" * 400, 24000)).decode("ascii") for _ in texts]
+            return web.json_response({"audio": audio_b64, "sample_rate": 24000})
+        finally:
+            active -= 1
+
+    remote_app = web.Application()
+    remote_app.router.add_post("/v1/audio/speech", fake_batch_speech)
+    remote = await aiohttp_server(remote_app)
+
+    cfg = make_cfg(
+        tmp_path,
+        default_voice="story",
+        tts_remote_url=f"http://127.0.0.1:{remote.port}/v1",
+        tts_remote_model="omnivoice-batch",
+    )
+    app = make_app(cfg, specs={"fake": FAKE_ENGINE})
+    store = app[DRAMA_STORE_KEY]
+    store.save_book(BOOK_ID, piped_book)
+    store.save_script(BOOK_ID, {
+        "status": "done", "progress": 1.0, "detail": "", "model": "",
+        "characters": {"hero": {"name": "Hero", "gender": "male", "role": "main"}},
+        "lines": {}, "corrections": {}, "chunks_done": [], "narration": [],
+    })
+
+    async with aiohttp.ClientSession() as session:
+        res = await narrator_voice.voice_book_narrator(
+            app, session, BOOK_ID,
+            batch_size=2,
+            remote_batch_size=2,
+            max_in_flight=2,
+        )
+    assert res["complete"] is True and res["voiced"] == len(paragraphs)
+    assert len(batch_calls) == 4
+    # Batches 0 and 1 must contain all 4 short lines; batches 2 and 3 must contain the 4 long lines.
+    assert all(len(t) < 20 for t in batch_calls[0] + batch_calls[1])
+    assert all(len(t) > 100 for t in batch_calls[2] + batch_calls[3])
+    # Pipelining ran batches concurrently after batch 0 probed cleanly.
+    assert peak_active >= 2
+
+
+
