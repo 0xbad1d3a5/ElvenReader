@@ -316,6 +316,7 @@
   main .text { max-width:780px; margin:auto; font-size:17px; line-height:1.75; }
   .text h2 { font-size:22px; } .text h4 { margin:26px 0 6px; color:var(--muted); font-size:13px; }
   .text p { margin:0 0 .9em; } .text p.heading { font-weight:600; font-size:1.1em; }
+  #text p[data-pi], #text [data-qid] { scroll-margin-top:68px; }
   .q { border-radius:4px; padding:1px 2px; cursor:pointer; }
   .nar { cursor:pointer; border-radius:4px; }
   .cur { outline:2px solid var(--accent); background:var(--hl); }
@@ -1519,6 +1520,11 @@ async function libraryView() {
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(scheduleFit);
   let siteOpen = false;  // the Site library starts folded; it stays as you leave it while the page is open
   const carouselPos = new Map();  // each series row's scroll position, kept across refreshes
+  const onPageShow = (e) => {
+    if (!$("#grid")) { window.removeEventListener("pageshow", onPageShow); return; }
+    if (e.persisted) refresh();
+  };
+  window.addEventListener("pageshow", onPageShow);
   // Loaded when the page opens (and after adding or analysing a book here); reload the page for newer progress.
   async function refresh() {
     const [{ books }, q] = await Promise.all([
@@ -3229,19 +3235,53 @@ async function bookView(id) {
     app.replaceChildren(h("p", { style: { padding: "20px" } }, "Could not load this book: " + e.message, " ", h("a", { href: "/books" }, "Back")));
     return;
   }
+  if ("scrollRestoration" in history) history.scrollRestoration = "manual";
   st.bookNarrator = st.script.base_narrator_voice || "";
   st.narrator = st.script.narrator_voice || (st.script.can_edit === false ? (localStorage.getItem("narrator:" + id) || "") : "");
   const first = st.book.chapters.findIndex(c => c.quotes.length > 0);
-  const fromHash = new URLSearchParams(location.hash.slice(1)).get("c");
-  // A chapter in the address (a link to it) wins; otherwise the book opens where this profile left it.
-  const resume = fromHash == null && mark.chapter != null && mark.chapter < st.book.chapters.length ? mark : null;
-  st.chapter = fromHash != null ? Number(fromHash) : resume ? resume.chapter : Math.max(0, first);
-  const bookmarkAt = { last: resume ? `${resume.chapter}:${resume.paragraph}` : null, pending: null, timer: null };
-  // Opening the book is reading it now (the library's "Continue Reading" goes by the bookmark's time): the place it has
-  // is saved again (a link to a chapter doesn't move it), or the start of the chapter shown for a book not read yet.
-  const known = mark.chapter != null && mark.chapter < st.book.chapters.length;
-  bookmarkAt.pending = known ? { chapter: mark.chapter, paragraph: mark.paragraph || 0 } : { chapter: st.chapter, paragraph: 0 };
-  saveBookmark();
+  const bmKey = () => ME.id ? `elvenreader-bm:${ME.id}:${id}` : "";
+  const validMark = (m) => {
+    if (!m || typeof m.chapter !== "number" || !Number.isInteger(m.chapter)) return null;
+    if (m.chapter < 0 || m.chapter >= st.book.chapters.length) return null;
+    const paras = (st.book.chapters[m.chapter].paragraphs || []).length;
+    const pi = typeof m.paragraph === "number" && Number.isInteger(m.paragraph)
+      ? Math.max(0, Math.min(m.paragraph, Math.max(0, paras - 1))) : 0;
+    return { chapter: m.chapter, paragraph: pi, offset: 0, updated: Number(m.updated) || 0, dirty: !!m.dirty };
+  };
+  const readLocalMark = () => {
+    const k = bmKey();
+    if (!k) return null;
+    try { return validMark(JSON.parse(localStorage.getItem(k) || "null")); } catch (_) { return null; }
+  };
+  const writeLocalMark = (ci, pi, dirty, updated = Date.now() / 1000) => {
+    const k = bmKey();
+    if (!k) return;
+    try { localStorage.setItem(k, JSON.stringify({ chapter: ci, paragraph: pi, offset: 0, updated, dirty: !!dirty })); } catch (_) {}
+  };
+  const serverMark = validMark(mark);
+  const localMark = readLocalMark();
+  // Prefer a dirty local backup (e.g. mobile force-close before PUT completed) or whichever timestamp is newer.
+  const resolvedMark = localMark && localMark.dirty ? localMark
+    : (localMark && serverMark ? (localMark.updated > serverMark.updated ? localMark : serverMark) : (serverMark || localMark));
+  const hashParams = new URLSearchParams(location.hash.slice(1));
+  const fromHashRaw = hashParams.get("c");
+  const toLine = hashParams.get("q");
+  const fromHash = fromHashRaw != null && /^\d+$/.test(fromHashRaw) && Number(fromHashRaw) < st.book.chapters.length
+    ? Number(fromHashRaw) : null;
+  if (location.hash) history.replaceState(null, "", location.pathname + location.search);
+  // Treat #c= as an explicit jump only when #q= is set or it differs from the saved bookmark's chapter.
+  const explicitJump = Boolean(toLine) || (fromHash != null && (!resolvedMark || fromHash !== resolvedMark.chapter));
+  const resume = !explicitJump && resolvedMark ? resolvedMark : null;
+  st.chapter = explicitJump
+    ? (fromHash != null ? fromHash : (resolvedMark ? resolvedMark.chapter : Math.max(0, first)))
+    : (resume ? resume.chapter : Math.max(0, first));
+  const bookmarkAt = { last: null, pending: null, timer: null };
+  // Opening the book is reading it now (Continue Reading goes by the bookmark's time) and flushes any dirty local backup.
+  const initialPlace = resolvedMark ? { chapter: resolvedMark.chapter, paragraph: resolvedMark.paragraph }
+    : { chapter: st.chapter, paragraph: 0 };
+  bookmarkAt.pending = initialPlace;
+  writeLocalMark(initialPlace.chapter, initialPlace.paragraph, true);
+  saveBookmark(false);
   st.language = LANGS[(st.book.language || "en").slice(0, 2).toLowerCase()] || null;
 
   const charById = () => Object.fromEntries(st.script.characters.map(c => [c.id, c]));
@@ -3287,7 +3327,12 @@ async function bookView(id) {
       h("div", { class: "rcstatus", id: "playStatus" }),
       h("div", { class: "rcbtns" },
         h("button", { class: "primary", id: "readPlay", title: "Play (from where you are)",
-          onclick: () => st.session ? stopPlayback() : playFrom(Math.max(0, st.playing)) }, "\u25B6"),
+          onclick: () => {
+            if (st.session) { stopPlayback(); return; }
+            if (st.playing >= 0 && st.playing < st.units.length) { playFrom(st.playing); return; }
+            const pi = visibleParagraph();
+            playFrom(pi != null ? unitAtParagraph(pi) : 0);
+          } }, "\u25B6"),
         personIcon(h("button", { id: "narratorBtn", title: "Narrator voice", onclick: (e) => narratorMenu(e.currentTarget) })),
         fullscreenIcon(h("button", { id: "fullBtn", title: "Reading mode: full screen, just the text (F)",
           onclick: () => setReading(!document.body.classList.contains("reading")) })))));
@@ -3602,10 +3647,12 @@ async function bookView(id) {
   }
 
   function gotoChapter(i) {
+    endResuming();
     st.chapter = i;
-    history.replaceState(null, "", "#c=" + i);
+    if (location.hash) history.replaceState(null, "", location.pathname + location.search);
     renderText();
     toTop();
+    noteBookmark(i, 0, true);
   }
 
   /* Start a chapter at its top. Wide screens scroll the text panel, phones (and narrow tablets) the whole page.
@@ -4341,63 +4388,117 @@ async function bookView(id) {
     }, 10000);
   }
 
+  function unitAtParagraph(pi) {
+    const idx = st.units.findIndex(u => u.pi >= pi);
+    return idx >= 0 ? idx : 0;
+  }
+  function visibleParagraph() {
+    const headBottom = $("header") ? Math.max(0, $("header").getBoundingClientRect().bottom) : 0;
+    const mainTop = $("main") ? Math.max(0, $("main").getBoundingClientRect().top) : 0;
+    const top = Math.max(headBottom, mainTop) + 8;
+    const p = [...document.querySelectorAll("#text p[data-pi]")].find(e => e.getBoundingClientRect().bottom > top);
+    return p ? Number(p.dataset.pi) : null;
+  }
+
+  let resuming = false;
+  let resumeTimer = null;
+  function endResuming() {
+    resuming = false;
+    clearTimeout(resumeTimer);
+  }
+
   renderAll();
   get("/api/voices?all=1").then(v => {
     st.voices = v.voices; st.defaultVoice = v.default; renderSelectors(); renderCast(); renderVoiceNames();
   }).catch(() => {});
   follow();
-  const toLine = new URLSearchParams(location.hash.slice(1)).get("q");  // a link to a line (#c=3&q=...): to it, marked
   if (toLine) {
+    resuming = true;
+    const qi = st.units.findIndex(u => u.qid === toLine);
+    if (qi >= 0) st.playing = qi;
     const go = () => {
       const q = document.querySelector(`#text [data-qid="${CSS.escape(toLine)}"]`);
       if (q) { q.scrollIntoView({ block: "center" }); q.classList.add("resumed"); setTimeout(() => q.classList.remove("resumed"), 3000); }
     };
     requestAnimationFrame(go);
     setTimeout(go, 400);  // again once pictures above it have taken their space
+    resumeTimer = setTimeout(endResuming, 600);
   } else if (resume) {  // back to the paragraph this profile was at, briefly marked
+    resuming = true;
+    st.playing = unitAtParagraph(resume.paragraph);
     const go = () => {
       const p = document.querySelector(`#text p[data-pi="${resume.paragraph}"]`);
       if (p) { p.scrollIntoView({ block: "start" }); p.classList.add("resumed"); setTimeout(() => p.classList.remove("resumed"), 2500); }
     };
     requestAnimationFrame(go);
     setTimeout(go, 400);  // again once pictures above it have taken their space
+    resumeTimer = setTimeout(endResuming, 600);
+  }
+  if (resuming) {
+    for (const ev of ["wheel", "touchstart", "keydown"]) {
+      window.addEventListener(ev, endResuming, { passive: true, once: true });
+    }
   }
 
   /* -------------------------------------------------------------- bookmark */
 
   /* This profile's place (bookmark.py) follows the passage playing, or the paragraph at the top of the text when
-     scrolling stops; saved a few seconds after it settles, and when the page is left. */
-  function noteBookmark(ci, pi) {
+     scrolling stops; mirrored synchronously in localStorage (survives mobile force-close) and saved to the server. */
+  function noteBookmark(ci, pi, immediate = false) {
     const key = `${ci}:${pi}`;
-    if (bookmarkAt.last === key) return;
+    if (!immediate && bookmarkAt.last === key && !bookmarkAt.pending) return;
     bookmarkAt.pending = { chapter: ci, paragraph: pi };
+    writeLocalMark(ci, pi, true);
     clearTimeout(bookmarkAt.timer);
-    bookmarkAt.timer = setTimeout(saveBookmark, 3000);
+    if (immediate) saveBookmark(false);
+    else bookmarkAt.timer = setTimeout(() => saveBookmark(false), 800);
   }
-  function saveBookmark(leaving) {
+  function saveBookmark(leaving = false) {
     clearTimeout(bookmarkAt.timer);
     const body = bookmarkAt.pending;
     if (!body || !ME.id) return;
+    const key = `${body.chapter}:${body.paragraph}`;
     bookmarkAt.pending = null;
-    bookmarkAt.last = `${body.chapter}:${body.paragraph}`;
+    writeLocalMark(body.chapter, body.paragraph, true);
     fetch(`/api/books/${st.id}/bookmark`, { method: "PUT", keepalive: !!leaving,
       headers: { Authorization: "Bearer " + TOKEN, "Content-Type": "application/json" },
-      body: JSON.stringify(body) }).catch(() => {});
+      body: JSON.stringify(body) })
+      .then(r => {
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        bookmarkAt.last = key;
+        if (!bookmarkAt.pending) writeLocalMark(body.chapter, body.paragraph, false);
+      })
+      .catch(() => {
+        if (!bookmarkAt.pending) bookmarkAt.pending = body;
+      });
+  }
+  function sampleScrollNow() {
+    if (st.session || resuming) return;
+    const pi = visibleParagraph();
+    if (pi != null) {
+      st.playing = unitAtParagraph(pi);
+      noteBookmark(st.chapter, pi);
+    }
   }
   let scrollTimer = null;
   const onScroll = () => {
+    if (st.session || resuming) return;
     clearTimeout(scrollTimer);
-    scrollTimer = setTimeout(() => {
-      if (st.session) return;  // playing: the passage playing is the place
-      const top = Math.max(0, $("main").getBoundingClientRect().top) + 8;
-      const p = [...document.querySelectorAll("#text p[data-pi]")].find(e => e.getBoundingClientRect().bottom > top);
-      if (p) noteBookmark(st.chapter, Number(p.dataset.pi));
-    }, 1000);
+    scrollTimer = setTimeout(sampleScrollNow, 350);
+  };
+  const flushLeaving = () => {
+    clearTimeout(scrollTimer);
+    sampleScrollNow();
+    saveBookmark(true);
   };
   window.addEventListener("scroll", onScroll, { passive: true });
   $("main").addEventListener("scroll", onScroll, { passive: true });
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") saveBookmark(true); });
-  window.addEventListener("pagehide", () => saveBookmark(true));
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") flushLeaving();
+    else if (bookmarkAt.pending) saveBookmark(false);
+  });
+  window.addEventListener("pagehide", flushLeaving);
+  window.addEventListener("online", () => { if (bookmarkAt.pending) saveBookmark(false); });
 
   // Select a word or name in the text to fix how it is said.
   const selBtn = h("button", { class: "selbtn", type: "button", title: "Fix how this is said (for the series)" }, "\uD83D\uDDE3 Pronunciation\u2026");
