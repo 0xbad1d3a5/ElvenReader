@@ -202,6 +202,7 @@
   .vollist .volrow > :not(.vn) { flex:1 1 0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .vollist .volrow.here .vn { color:var(--fg); font-weight:600; }
   #bs select.seriessel { min-width:min(100%, 26em); max-width:100%; }
+  #settings select { max-width:100%; box-sizing:border-box; }
   .casttable { width:100%; border-collapse:collapse; font-size:14px; table-layout:fixed; }
   .casttable col.cn { width:30%; } .casttable col.cv { width:48%; } .casttable col.cl { width:9%; } .casttable col.ce { width:13%; }
   .casttable th { text-align:left; font-weight:normal; font-size:12px; color:var(--muted); padding:2px 8px 4px 0; border-bottom:1px solid var(--line); }
@@ -2031,7 +2032,6 @@ async function settingsView() {
     const speed = (e) => e.stats && e.stats.rtf ? ` \u00b7 ${e.stats.rtf < 1 ? (1 / e.stats.rtf).toFixed(1) + "\u00d7 real time" : "slower than real time"}` : "";
     const speech = h("select", {}, ...s.engines.map(e => h("option", { value: e.id }, e.label + speed(e))));
     speech.value = s.speech_engine;
-    const design = s.engines.find(e => e.id === s.voice_design_engine);
     const modes = [["adaptive", "Follow what I'm doing (recommended)"],
       ["shared", "Always share the GPU: analysis next to the speech model, even while designing"],
       ["auto", "Whole GPU when nobody has listened for 2 minutes, otherwise CPU"],
@@ -2117,11 +2117,6 @@ async function settingsView() {
       tunes.length ? h("div", { class: "sr" }, h("h3", {}, "Speech defaults"),
         h("p", { class: "small muted" }, "For every line of every book; a line\u2019s own settings (in its \u201cWho says this?\u201d dialog) win."),
         ...tunes.map(x => x.el)) : null,
-      h("div", { class: "sr" }, h("h3", {}, "Voice design"),
-        h("p", { class: "small muted" }, `New character voices (casting, Generate Voice) are designed with ` +
-          `${design ? design.label : s.voice_design_engine} from structured acoustic traits. It loads next to the reading voice ` +
-          "when you design and unloads after a few minutes without designs; a design waits for it to load."),
-        st.designer ? h("p", { class: "small" }, `Designer loaded: ${st.designer}`) : null),
       h("div", { class: "sr" }, h("h3", {}, "Book analysis"),
         h("p", { class: "small muted" }, "Where the LLM that works out who says what runs."), where,
         s.llm_remote ? null : h("p", { class: "small muted" }, "An inference server can be added in config.json (llm_remote_url, llm_remote_model)."),
