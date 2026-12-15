@@ -3936,6 +3936,8 @@ async def list_books(request: web.Request) -> web.Response:
         public = ScriptStore.public(s)
         place = bookmark.summary(request.app, book_id, store.book(book_id), pid) \
             if pid and bookmark.path(request.app, book_id).exists() else None
+        from .bookfile import offline_revision
+
         books.append({
             **summary,
             "id": book_id,
@@ -3952,6 +3954,7 @@ async def list_books(request: web.Request) -> web.Response:
             "voiced": sum(1 for c in public["characters"] if c.get("voice")),
             "base_narrator_voice": public["base_narrator_voice"],
             "narrator_voiced": public["narrator_voiced"],
+            "offline": offline_revision(request.app, book_id, s),
             "cover": store.cover(book_id) is not None,
             "cover_v": cover_version(store, book_id),
             "updated": s.get("updated") or summary.get("uploaded", 0),

@@ -33,6 +33,7 @@ import hashlib
 import json
 import logging
 import shutil
+import struct
 import subprocess
 import sys
 import threading
@@ -54,6 +55,7 @@ MIMETYPE = b"application/x-elvenbook"
 FORMAT = "elvenbook"
 FORMAT_VERSION = 1
 BASE_SUFFIX = ":base"
+OFFLINE_CLIPS_MAX_BATCH = 100
 CLIPS_PER_COMMIT = 300
 COMPACT_MIN_DEAD = 16 << 20
 COMPACT_DEAD_SHARE = 0.25
@@ -281,6 +283,7 @@ class BookFiles:
     seen: dict = field(default_factory=dict)  # book -> its inputs when last synced
     voice_files: dict = field(default_factory=dict)  # book -> the voice files it used
     readers: dict = field(default_factory=dict)  # book -> (file stamp, AppendZip, {cache key: index entry})
+    revisions: dict = field(default_factory=dict)  # book -> (input stamp, offline revision summary)
     locks: dict = field(default_factory=dict)
     guard: threading.Lock = field(default_factory=threading.Lock)
 
@@ -941,6 +944,92 @@ def import_file(app: web.Application, path: Path, replace: bool = False) -> str:
     return book_id
 
 
+def _file_sha16(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 16), b""):
+            h.update(chunk)
+    return h.hexdigest()[:16]
+
+
+def _stat_key(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+        return (st.st_size, st.st_mtime_ns)
+    except OSError:
+        return None
+
+
+def offline_revision(app: web.Application, book_id: str, script: dict | None = None) -> dict:
+    """Lightweight revision summary for offline clients to detect format, script, or narrator-audio updates."""
+    from .dramatize import DRAMA_STORE_KEY, ScriptStore
+
+    store = app[DRAMA_STORE_KEY]
+    d = store.dir(book_id)
+    book_p = d / "book.json"
+    script_p = d / "script.json"
+    cover_p = store.cover(book_id)
+    file_p = d / FILE_NAME
+    stamp = (_stat_key(book_p), _stat_key(script_p), _stat_key(cover_p) if cover_p else None, _stat_key(file_p))
+    bf = _state(app)
+    cached = bf.revisions.get(book_id)
+    if cached is not None and cached[0] == stamp:
+        return dict(cached[1])
+
+    s = script if script is not None else store.script(book_id)
+    public = ScriptStore.public(s)
+    h = hashlib.sha256()
+    if book_p.exists():
+        h.update(book_p.read_bytes())
+    h.update(_json_bytes(public))
+    if cover_p and cover_p.exists():
+        h.update(f"cover:{cover_p.stat().st_size}:{cover_p.stat().st_mtime_ns}".encode("utf-8"))
+    script_hash = h.hexdigest()[:16]
+
+    format_version = FORMAT_VERSION
+    generation = 0
+    segments_count = 0
+    voiced_base = 0
+    voiced_base_bytes = 0
+    audio_hash = ""
+    try:
+        reader = _reader(app, book_id)
+    except (ZipFormatError, ValueError, OSError):
+        reader = None
+    if reader is not None:
+        _, z, _, by_base_seg, _ = reader
+        generation = z.generation
+        if "manifest.json" in z:
+            try:
+                manifest = json.loads(z.read("manifest.json"))
+                format_version = int(manifest.get("format_version") or FORMAT_VERSION)
+                segments_count = int(manifest.get("segments") or 0)
+            except (ValueError, ZipFormatError):
+                pass
+        voiced_base = len(by_base_seg)
+        ah = hashlib.sha256()
+        for sid in sorted(by_base_seg):
+            v = by_base_seg[sid]
+            ah.update(f"{sid}:{v.get('content') or ''}:{v.get('voice') or ''}\n".encode("utf-8"))
+            m = z.member(v["entry"])
+            if m is not None:
+                voiced_base_bytes += m.size
+        audio_hash = ah.hexdigest()[:16] if by_base_seg else ""
+
+    rev = {
+        "format_version": format_version,
+        "generation": generation,
+        "script_hash": script_hash,
+        "audio_hash": audio_hash,
+        "segments": segments_count,
+        "voiced_base": voiced_base,
+        "voiced_base_bytes": voiced_base_bytes,
+        "base_narrator_voice": public.get("base_narrator_voice") or "",
+    }
+    bf.revisions[book_id] = (stamp, rev)
+    return dict(rev)
+
+
 # ---------------------------------------------------------------- routes
 
 
@@ -952,22 +1041,176 @@ async def file_status(request: web.Request) -> web.Response:
     except ValueError as exc:
         return web.json_response({"error": str(exc)}, status=400)
     if not path.exists():
-        return web.json_response({"exists": False})
+        try:
+            rev = await asyncio.to_thread(offline_revision, request.app, book_id)
+        except Exception:  # noqa: BLE001
+            rev = None
+        return web.json_response({"exists": False, **({"offline": rev} if rev else {})})
 
     def read() -> dict:
         z = AppendZip.open(path)
         manifest = json.loads(z.read("manifest.json")) if "manifest.json" in z else {}
         voiced = manifest.get("voiced", 0)
+        rev = offline_revision(request.app, book_id)
         return {"exists": True, "path": str(path), "size": z.size, "dead": z.dead, "generation": z.generation,
+                "format_version": rev["format_version"],
+                "script_hash": rev["script_hash"],
+                "audio_hash": rev["audio_hash"],
+                "base_narrator_voice": rev["base_narrator_voice"],
                 "segments": manifest.get("segments", 0), "voiced": voiced,
                 "voiced_characterized": manifest.get("voiced_characterized", voiced),
                 "voiced_base": manifest.get("voiced_base", 0),
+                "voiced_base_bytes": rev["voiced_base_bytes"],
                 "updated": manifest.get("updated")}
 
     try:
         return web.json_response(await asyncio.to_thread(read))
     except (ZipFormatError, ValueError, OSError) as exc:
         return web.json_response({"error": f"unreadable: {exc}"}, status=500)
+
+
+async def offline_manifest(request: web.Request) -> web.Response:
+    """GET /api/books/{book}/offline-manifest: versioned manifest of text/assets and pre-voiced narrator clips."""
+    from .dramatize import DRAMA_STORE_KEY, picture_refs
+
+    book_id = request.match_info["book"]
+    store = request.app[DRAMA_STORE_KEY]
+    try:
+        book = store.book(book_id)
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    if book is None:
+        return web.json_response({"error": "No such book"}, status=404)
+
+    def build() -> dict:
+        rev = offline_revision(request.app, book_id)
+        cover_p = store.cover(book_id)
+        cover_info = (
+            {"hash": _file_sha16(cover_p), "size": cover_p.stat().st_size}
+            if cover_p and cover_p.exists()
+            else None
+        )
+        pictures: dict[str, dict] = {}
+        for ref in picture_refs(book):
+            p = store.picture_file(book_id, ref)
+            if p is not None and p.exists():
+                pictures[ref] = {"hash": _file_sha16(p), "size": p.stat().st_size}
+        clips: dict[str, list] = {}
+        try:
+            reader = _reader(request.app, book_id)
+        except (ZipFormatError, ValueError, OSError):
+            reader = None
+        if reader is not None:
+            _, z, _, by_base_seg, _ = reader
+            for seg_id, entry in by_base_seg.items():
+                m = z.member(entry["entry"])
+                if m is None:
+                    continue
+                clips[seg_id] = [str(entry.get("content") or ""), m.size]
+        return {
+            "id": book_id,
+            **rev,
+            "assets": {"cover": cover_info, "pictures": pictures},
+            "clips": clips,
+        }
+
+    data = await asyncio.to_thread(build)
+    return web.json_response(data, headers={"Cache-Control": "no-store"})
+
+
+async def offline_clips(request: web.Request) -> web.Response:
+    """POST /api/books/{book}/offline-clips {"segments": [...], "format": "opus"|"mp3"}:
+    stream requested narrator-only (.base.opus) clips directly from book.elvenbook in binary frames:
+      [u32_be header_len][utf8 JSON {"id", "content", "mime", "size"}][raw audio bytes] ..."""
+    from .audio import OPUS_CONTENT_TYPE, EncodeError
+    from .audio import encode as encode_audio
+    from .dramatize import DRAMA_STORE_KEY
+
+    book_id = request.match_info["book"]
+    store = request.app[DRAMA_STORE_KEY]
+    try:
+        if store.book(book_id) is None:
+            return web.json_response({"error": "No such book"}, status=404)
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    try:
+        body = await request.json()
+    except ValueError:
+        return web.json_response({"error": "Body must be JSON"}, status=400)
+    if not isinstance(body, dict):
+        return web.json_response({"error": "Body must be a JSON object"}, status=400)
+    seg_ids = body.get("segments")
+    if (
+        not isinstance(seg_ids, list)
+        or not seg_ids
+        or len(seg_ids) > OFFLINE_CLIPS_MAX_BATCH
+        or not all(isinstance(s, str) and s for s in seg_ids)
+    ):
+        return web.json_response(
+            {"error": f"segments must be a list of 1..{OFFLINE_CLIPS_MAX_BATCH} segment ids"},
+            status=400,
+        )
+    fmt = str(body.get("format") or "opus").strip().lower()
+    if fmt not in ("opus", "mp3"):
+        return web.json_response({"error": "format must be opus or mp3"}, status=400)
+
+    def read_raw() -> tuple[int, int, str, list[tuple[str, str, int, bytes]]]:
+        for attempt in range(2):
+            try:
+                reader = _reader(request.app, book_id)
+                if reader is None:
+                    return (0, FORMAT_VERSION, "", [])
+                _, z, _, by_base_seg, _ = reader
+                rev = offline_revision(request.app, book_id)
+                items: list[tuple[str, str, int, bytes]] = []
+                seen: set[str] = set()
+                for sid in seg_ids:
+                    if sid in seen:
+                        continue
+                    seen.add(sid)
+                    entry = by_base_seg.get(sid)
+                    if entry is None:
+                        continue
+                    raw = z.read(entry["entry"])
+                    items.append((sid, str(entry.get("content") or ""), int(entry.get("rate") or 24000), raw))
+                return (z.generation, rev["format_version"], rev["audio_hash"], items)
+            except (ZipFormatError, OSError):
+                _state(request.app).readers.pop(book_id, None)
+                if attempt == 1:
+                    raise
+        return (0, FORMAT_VERSION, "", [])
+
+    try:
+        generation, fmt_ver, audio_hash, items = await asyncio.to_thread(read_raw)
+    except (ZipFormatError, OSError) as exc:
+        return web.json_response({"error": f"Could not read book file: {exc}"}, status=500)
+
+    buf = bytearray()
+    for sid, content, rate, opus_bytes in items:
+        if fmt == "mp3":
+            try:
+                pcm = await asyncio.to_thread(decode_opus, opus_bytes, rate)
+                data, mime = await encode_audio(pcm, rate, "mp3")
+            except (RuntimeError, OSError, subprocess.SubprocessError, EncodeError) as exc:
+                logger.warning("%s/%s: mp3 transcode failed, skipping: %s", book_id, sid, exc)
+                continue
+        else:
+            data, mime = opus_bytes, OPUS_CONTENT_TYPE
+        hdr = _json_bytes({"id": sid, "content": content, "mime": mime, "size": len(data)})
+        buf.extend(struct.pack(">I", len(hdr)))
+        buf.extend(hdr)
+        buf.extend(data)
+
+    return web.Response(
+        body=bytes(buf),
+        content_type="application/octet-stream",
+        headers={
+            "Cache-Control": "no-store",
+            "X-Elvenbook-Generation": str(generation),
+            "X-Elvenbook-Format-Version": str(fmt_ver),
+            "X-Elvenbook-Audio-Hash": audio_hash,
+        },
+    )
 
 
 async def file_sync(request: web.Request) -> web.Response:
@@ -1044,3 +1287,5 @@ def setup(app: web.Application) -> None:
     app.router.add_get("/api/books/{book}/file", file_status)
     app.router.add_post("/api/books/{book}/file/sync", file_sync)
     app.router.add_post("/api/books/{book}/file/forget", file_forget)
+    app.router.add_get("/api/books/{book}/offline-manifest", offline_manifest)
+    app.router.add_post("/api/books/{book}/offline-clips", offline_clips)

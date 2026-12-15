@@ -738,3 +738,105 @@ async def test_elvenbook_stores_characterized_and_base_narrator_clips_side_by_si
     assert set((await resp_all.json())["forgotten"]) == {"c0p0n0", "c0p1q0"}
     status = await (await client.get(f"/api/books/{BOOK_ID}/file", headers=AUTH)).json()
     assert status["voiced"] == 0 and status["voiced_characterized"] == 0 and status["voiced_base"] == 0 and status["dead"] == 0
+
+
+async def test_offline_manifest_and_clip_batching_track_versions_and_permissions(client, tmp_path):
+    import struct
+    from elvenreader_server.app import VOICES_KEY
+
+    app = client.server.app
+    store = app[DRAMA_STORE_KEY]
+    # Before book.elvenbook exists, offline manifest still works for text-only downloads.
+    resp0 = await client.get(f"/api/books/{BOOK_ID}/offline-manifest", headers=AUTH)
+    assert resp0.status == 200
+    m0 = await resp0.json()
+    assert m0["format_version"] == bookfile.FORMAT_VERSION and m0["generation"] == 0 and m0["clips"] == {}
+    assert m0["script_hash"]
+
+    # Store two pre-voiced narrator (:base) clips into book.elvenbook.
+    segs = bookfile.segments(BOOK, public())
+    nar = app[VOICES_KEY].get("nar")
+    clip_a, clip_b = b"OggS-clip-a-payload", b"OggS-clip-b-longer-payload"
+    bookfile.sync(app, BOOK_ID)
+    bookfile.store_base_clips(
+        app,
+        BOOK_ID,
+        [
+            {"seg": segs[0], "rate": 24000, "duration": 1.2, "data": clip_a, "key": "k0", "content": "aaaaaaaaaaaaaaaa"},
+            {"seg": segs[1], "rate": 24000, "duration": 1.5, "data": clip_b, "key": "k1", "content": "bbbbbbbbbbbbbbbb"},
+        ],
+        nar,
+        "omnivoice-batch",
+    )
+
+    # /api/books carries the lightweight offline revision summary matching /offline-manifest.
+    books = (await (await client.get("/api/books", headers=AUTH)).json())["books"]
+    rev = books[0]["offline"]
+    assert rev["format_version"] == bookfile.FORMAT_VERSION
+    assert rev["generation"] >= 1 and rev["audio_hash"]
+    assert rev["voiced_base"] == 2 and rev["voiced_base_bytes"] == len(clip_a) + len(clip_b)
+
+    m1 = await (await client.get(f"/api/books/{BOOK_ID}/offline-manifest", headers=AUTH)).json()
+    assert m1["generation"] == rev["generation"] and m1["script_hash"] == rev["script_hash"]
+    assert m1["audio_hash"] == rev["audio_hash"]
+    assert m1["clips"] == {
+        segs[0]["id"]: ["aaaaaaaaaaaaaaaa", len(clip_a)],
+        segs[1]["id"]: ["bbbbbbbbbbbbbbbb", len(clip_b)],
+    }
+
+    # Replacing a clip in-place (same count, no compaction) still changes audio_hash.
+    bookfile.store_base_clips(
+        app,
+        BOOK_ID,
+        [{"seg": segs[0], "rate": 24000, "duration": 1.2, "data": clip_a + b"2", "key": "k0b", "content": "cccccccccccccccc"}],
+        nar,
+        "omnivoice-batch",
+    )
+    m1b = await (await client.get(f"/api/books/{BOOK_ID}/offline-manifest", headers=AUTH)).json()
+    assert m1b["audio_hash"] != m1["audio_hash"]
+
+    # Fetch batched binary frames and verify exact framing, headers, and payloads.
+    def unpack(raw: bytes) -> list[tuple[dict, bytes]]:
+        out, off = [], 0
+        while off < len(raw):
+            (hlen,) = struct.unpack_from(">I", raw, off)
+            off += 4
+            hdr = json.loads(raw[off : off + hlen].decode("utf-8"))
+            off += hlen
+            size = hdr["size"]
+            out.append((hdr, raw[off : off + size]))
+            off += size
+        return out
+
+    resp_c = await client.post(
+        f"/api/books/{BOOK_ID}/offline-clips",
+        json={"segments": [segs[0]["id"], "missing_seg", segs[1]["id"]], "format": "opus"},
+        headers=AUTH,
+    )
+    assert resp_c.status == 200
+    assert int(resp_c.headers["X-Elvenbook-Generation"]) == m1b["generation"]
+    assert int(resp_c.headers["X-Elvenbook-Format-Version"]) == bookfile.FORMAT_VERSION
+    assert resp_c.headers["X-Elvenbook-Audio-Hash"] == m1b["audio_hash"]
+    frames = unpack(await resp_c.read())
+    assert [(h["id"], h["content"], h["mime"], payload) for h, payload in frames] == [
+        (segs[0]["id"], "cccccccccccccccc", "audio/ogg; codecs=opus", clip_a + b"2"),
+        (segs[1]["id"], "bbbbbbbbbbbbbbbb", "audio/ogg; codecs=opus", clip_b),
+    ]
+
+    # Updating the book's script invalidates script_hash so offline clients know to update.
+    s = store.script(BOOK_ID)
+    s["lines"]["c0p1q0"]["delivery"] = "whispering"
+    store.save_script(BOOK_ID, s)
+    m2 = await (await client.get(f"/api/books/{BOOK_ID}/offline-manifest", headers=AUTH)).json()
+    assert m2["script_hash"] != m1["script_hash"]
+
+    # Regular non-owner users can download Site library books; testers cannot see other users' books.
+    reader = await (await client.post("/api/users", json={"name": "Reader"}, headers=AUTH)).json()
+    tester = await (await client.post("/api/users", json={"name": "Tester", "tester": True}, headers=AUTH)).json()
+    r_hdr = {"Authorization": f"Bearer {reader['token']}"}
+    t_hdr = {"Authorization": f"Bearer {tester['token']}"}
+    assert (await client.get(f"/api/books/{BOOK_ID}/offline-manifest", headers=r_hdr)).status == 200
+    assert (await client.post(f"/api/books/{BOOK_ID}/offline-clips", json={"segments": [segs[0]["id"]]}, headers=r_hdr)).status == 200
+    assert (await client.get(f"/api/books/{BOOK_ID}/offline-manifest", headers=t_hdr)).status == 404
+    assert (await client.post(f"/api/books/{BOOK_ID}/offline-clips", json={"segments": [segs[0]["id"]]}, headers=t_hdr)).status == 404
+

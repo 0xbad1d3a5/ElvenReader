@@ -52,6 +52,22 @@ async def test_ping_is_public(client):
     assert (await resp.json())["service"] == "elvenreader-server"
 
 
+async def test_pwa_shell_assets_are_public(client):
+    m = await client.get("/manifest.webmanifest")
+    assert m.status == 200 and "manifest+json" in m.headers["Content-Type"]
+    manifest = await m.json()
+    assert manifest["start_url"] == "/books" and manifest["icons"][0]["src"] == "/icon.svg"
+
+    icon = await client.get("/icon.svg")
+    assert icon.status == 200 and "image/svg+xml" in icon.headers["Content-Type"]
+    assert "<svg" in await icon.text()
+
+    sw = await client.get("/sw.js")
+    assert sw.status == 200 and sw.headers.get("Service-Worker-Allowed") == "/"
+    sw_body = await sw.text()
+    assert "elvenreader-shell-" in sw_body and "/books" in sw_body and '"/api/"' in sw_body
+
+
 @pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer nope"}, {"Authorization": TOKEN}])
 async def test_api_requires_token(client, headers):
     assert (await client.post("/api/tts", json={"text": "hi"}, headers=headers)).status == 401

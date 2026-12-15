@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import hashlib
 import io
 import json
 import logging
@@ -61,7 +62,7 @@ CACHE_KEY = web.AppKey("cache", AudioCache)
 EXTRA_KEY = web.AppKey("extra", dict)
 READERS_KEY = web.AppKey("readers", dict)  # reading page -> (the passage it is playing, when it said so)
 
-_PUBLIC_PATHS = {"/api/ping"}
+_PUBLIC_PATHS = {"/api/ping", "/manifest.webmanifest", "/sw.js", "/icon.svg"}
 _LOOPBACK_ONLY_PATHS = {"/"}
 _LOOPBACK = {"127.0.0.1", "::1"}
 # Headers a reverse proxy adds (Caddy, nginx, IIS ARR, Cloudflare): a request through one comes from 127.0.0.1 but is
@@ -1141,10 +1142,134 @@ async def index(request: web.Request) -> web.Response:
     raise web.HTTPFound("/books/users")
 
 
+_VIEWER_HASH_CACHE: tuple[tuple[int, int], str] | None = None
+
+
 def viewer_version() -> str:
     """When viewer.html last changed: open pages compare it with their own to notice the site was updated."""
     path = Path(__file__).parent / "web" / "viewer.html"
     return time.strftime("%m-%d %H:%M", time.localtime(path.stat().st_mtime))
+
+
+def viewer_asset_hash() -> str:
+    """Short content hash of viewer.html so the Service Worker cache name busts on every update."""
+    global _VIEWER_HASH_CACHE
+    path = Path(__file__).parent / "web" / "viewer.html"
+    st = path.stat()
+    stamp = (st.st_mtime_ns, st.st_size)
+    if _VIEWER_HASH_CACHE is not None and _VIEWER_HASH_CACHE[0] == stamp:
+        return _VIEWER_HASH_CACHE[1]
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()[:12]
+    _VIEWER_HASH_CACHE = (stamp, digest)
+    return digest
+
+
+_PWA_ICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+    '<rect width="64" height="64" rx="14" fill="#141416"/>'
+    '<g transform="translate(8 14) scale(1.1)" fill="#7d9bff">'
+    '<rect x="2" y="6" width="4" height="19" rx="1"/>'
+    '<rect x="7.5" y="9" width="3.6" height="16" rx="1"/>'
+    '<rect x="12.6" y="4" width="4.4" height="21" rx="1"/>'
+    '<rect x="18.5" y="7" width="3.8" height="18" rx="1"/>'
+    '<rect x="23.8" y="10" width="3.4" height="15" rx="1"/>'
+    '<rect x="28.7" y="5" width="4.2" height="20" rx="1"/>'
+    '<rect x="36" y="6" width="4" height="19" rx="1" transform="rotate(-14 38 25)"/>'
+    '<rect x="0" y="26.5" width="44" height="2.4" rx="1.2"/>'
+    '</g></svg>'
+)
+
+_SW_TEMPLATE = """const CACHE = "elvenreader-shell-__HASH__";
+const SHELL_URLS = ["/books", "/manifest.webmanifest", "/icon.svg"];
+
+self.addEventListener("install", (event) => {
+  event.waitUntil(
+    caches.open(CACHE).then((c) => c.addAll(SHELL_URLS)).then(() => self.skipWaiting())
+  );
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    caches.keys()
+      .then((keys) => Promise.all(
+        keys.filter((k) => k.startsWith("elvenreader-shell-") && k !== CACHE).map((k) => caches.delete(k))
+      ))
+      .then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener("fetch", (event) => {
+  const req = event.request;
+  if (req.method !== "GET") return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith("/api/") || url.pathname === "/sw.js") return;
+
+  if (req.mode === "navigate" || url.pathname === "/books" || url.pathname.startsWith("/books/")) {
+    event.respondWith(
+      fetch(req)
+        .then((res) => {
+          if (res && res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE).then((c) => c.put("/books", copy)).catch(() => {});
+          }
+          return res;
+        })
+        .catch(() => caches.open(CACHE).then((c) => c.match("/books")).then((r) => r || Response.error()))
+    );
+    return;
+  }
+
+  if (url.pathname === "/manifest.webmanifest" || url.pathname === "/icon.svg") {
+    event.respondWith(
+      caches.open(CACHE).then((c) =>
+        c.match(url.pathname).then((cached) => {
+          const fresh = fetch(req).then((res) => {
+            if (res && res.ok) c.put(url.pathname, res.clone());
+            return res;
+          }).catch(() => cached);
+          return cached || fresh;
+        })
+      )
+    );
+  }
+});
+"""
+
+
+async def pwa_manifest(request: web.Request) -> web.Response:
+    manifest = {
+        "name": "ElvenReader",
+        "short_name": "ElvenReader",
+        "start_url": "/books",
+        "scope": "/",
+        "display": "standalone",
+        "background_color": "#141416",
+        "theme_color": "#141416",
+        "icons": [{"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"}],
+    }
+    return web.Response(
+        text=json.dumps(manifest, indent=2),
+        content_type="application/manifest+json",
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+async def pwa_icon(request: web.Request) -> web.Response:
+    return web.Response(
+        text=_PWA_ICON_SVG,
+        content_type="image/svg+xml",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+async def service_worker(request: web.Request) -> web.Response:
+    js = _SW_TEMPLATE.replace("__HASH__", viewer_asset_hash())
+    return web.Response(
+        text=js,
+        content_type="application/javascript",
+        headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"},
+    )
 
 
 async def viewer_page(request: web.Request) -> web.Response:
@@ -1218,6 +1343,9 @@ def make_app(
     app.cleanup_ctx.append(_lifecycle)
     r = app.router
     r.add_get("/", index)
+    r.add_get("/manifest.webmanifest", pwa_manifest)
+    r.add_get("/icon.svg", pwa_icon)
+    r.add_get("/sw.js", service_worker)
     r.add_get("/books", viewer_page)
     r.add_get("/books/{book}", viewer_page)
     r.add_get("/books/{book}/settings", viewer_page)

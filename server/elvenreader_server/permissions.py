@@ -163,7 +163,7 @@ def check(request: web.Request) -> web.Response | None:
         book, rest = m.group(1), m.group(2) or ""
         if method == "POST" and rest == "":
             return forbidden("Testers can't add books") if is_tester(request) else None
-        if rest in ("/bookmark", "/reports"):
+        if rest in ("/bookmark", "/reports", "/offline-clips"):
             return None
         return None if can_book(request, book) else forbidden("You can only change books you added")
     if m := _VOICE.match(path):

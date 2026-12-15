@@ -3,6 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#141416">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="ElvenReader">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
 <!-- Only this site's own code may run or be contacted. In particular, scripts a proxy adds (Cloudflare's Web Analytics beacon)
      are blocked, so nothing else on the page can see a link's #token or report what's read. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'">
@@ -240,18 +245,32 @@
   .qrow.now { border-color:var(--accent); }
   .qrow .qbtns { display:flex; gap:10px; flex:none; } .qrow .qbtns .iconbtn { font-size:16px; padding:4px 8px; }
   .book { background:var(--card); border:1px solid var(--line); border-radius:10px; overflow:hidden; display:flex; flex-direction:column; color:inherit; }
-  .book .cover { aspect-ratio:2/3; overflow:hidden; background:#8883; display:flex; align-items:center; justify-content:center; text-align:center; padding:8px; font-weight:600; }
+  .book.unavail { opacity:.45; }
+  .book .cover { aspect-ratio:2/3; overflow:hidden; background:#8883; display:flex; align-items:center; justify-content:center; text-align:center; padding:8px; font-weight:600; position:relative; }
   .book .cover img { width:100%; height:100%; object-fit:cover; }
   .cover.sheet, .qcover.sheet { color:transparent; background-repeat:no-repeat; }
   .book .info { padding:10px; } .book .title { font-weight:600; }
+  .book .offrow { margin-top:6px; display:flex; flex-direction:column; gap:4px; }
+  .book .offbtn { display:inline-flex; align-items:center; gap:4px; align-self:flex-start; font-size:11.5px; line-height:1.25; padding:2px 7px; border-radius:999px; max-width:100%; }
+  .book .offbtn > span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .book .offbtn.saved { border-color:#3cb44b66; color:#2b8a3e; }
+  .book .offbtn.stale { border-color:#f5823188; color:#d9480f; }
+  .book .offprog { display:flex; align-items:center; gap:6px; }
+  .book .offprog .bar { flex:1; margin:0; }
+  @media (prefers-color-scheme: dark) {
+    .book .offbtn.saved { color:#69db7c; }
+    .book .offbtn.stale { color:#ffa94d; }
+  }
   .book { container-type:inline-size; }
   @container (max-width: 170px) {
     .book .cover { font-size:11px; padding:5px; }
     .book .info { padding:6px 7px; }
     .book .title { font-size:12px; line-height:1.25; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; }
     .book .small { font-size:10.5px; }
-    .book .au, .book .stats, .book .lines, .book .series, .book .status, .book .ro, .book .info .bar, .book .info button { display:none; }
+    .book .au, .book .stats, .book .lines, .book .series, .book .status, .book .ro, .book .info > .bar, .book .info > button { display:none; }
     .book .bm { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .book .offrow { margin-top:4px; }
+    .book .offbtn { font-size:10px; padding:1px 6px; }
   }
   .bar { height:5px; background:var(--line); border-radius:3px; overflow:hidden; margin:6px 0; } .bar > div { height:100%; background:var(--accent); }
   .layout { display:grid; grid-template-columns:300px 1fr; height:calc(100vh - 55px); }
@@ -277,7 +296,23 @@
   header button.hicon { border:0; background:none; font:inherit; cursor:pointer; }
   header a.hicon:hover, header button.hicon:hover { background:var(--line); }
   header .hicon.on { color:var(--accent); }
+  header .hicon.saved { color:#2b8a3e; }
+  header .hicon.stale { color:#d9480f; }
+  @media (prefers-color-scheme: dark) {
+    header .hicon.saved { color:#69db7c; }
+    header .hicon.stale { color:#ffa94d; }
+  }
   header .hicon .left { font-size:12px; font-weight:600; margin-left:2px; font-variant-numeric:tabular-nums; }
+  .netpill { display:inline-flex; align-items:center; gap:5px; font-size:11.5px; font-weight:600; line-height:1.2;
+    padding:2px 7px; border-radius:999px; border:1px solid var(--line); background:var(--bg); color:var(--muted); white-space:nowrap; flex:none; }
+  .netpill .netdot { width:7px; height:7px; border-radius:50%; flex:none; background:currentColor; }
+  .netpill.on { color:#2b8a3e; border-color:#3cb44b55; }
+  .netpill.off { color:#d9480f; border-color:#f5823166; }
+  @media (prefers-color-scheme: dark) {
+    .netpill.on { color:#69db7c; border-color:#69db7c55; }
+    .netpill.off { color:#ffa94d; border-color:#ffa94d66; }
+  }
+  header.bookhead .netpill.on { display:none; }
   .iconbtn { border:0; background:none; padding:2px 5px; color:var(--muted); line-height:1; border-radius:5px; flex:none; }
   .iconbtn:hover { color:var(--accent); background:var(--line); }
   .iconbtn svg { display:block; } .iconbtn.del:hover { color:#e5534b; }
@@ -288,11 +323,14 @@
   .menu { position:fixed; z-index:50; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:4px;
     min-width:250px; max-width:92vw; box-shadow:0 8px 24px #0005; }
   .menu button { display:flex; align-items:center; gap:8px; width:100%; text-align:left; border:0; background:none; padding:6px 10px; border-radius:5px; }
-  .menu button:hover { background:var(--line); } .menu hr { border:0; border-top:1px solid var(--line); margin:4px 0; }
+  .menu button:hover:not(:disabled) { background:var(--line); }
+  .menu button:disabled { opacity:.5; cursor:default; }
+  .menu hr { border:0; border-top:1px solid var(--line); margin:4px 0; }
   .menu .mchk { width:14px; height:14px; flex:none; display:inline-flex; align-items:center; justify-content:center; }
   .menu .lbl { font-size:12px; color:var(--muted); padding:6px 10px 2px; }
-  .mebtn { background:none; border:0; box-shadow:none; padding:2px 0; color:var(--muted); cursor:pointer; }
-  .mebtn:hover { color:inherit; text-decoration:underline; }
+  .mebtn { display:inline-flex; align-items:center; gap:6px; background:none; border:0; box-shadow:none; padding:2px 0; color:var(--muted); cursor:pointer; }
+  .mebtn .mename { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .mebtn:hover .mename { color:var(--fg); text-decoration:underline; }
   /* The visible screen's height (dvh): on a phone 100vh is the height with the browser's toolbar hidden, which left the
      bottom of the panel under the toolbar, out of reach. */
   dialog.drawer { margin:0 0 0 auto; height:100vh; max-height:100vh; height:100dvh; max-height:100dvh;
@@ -532,7 +570,8 @@ const h = (tag, attrs = {}, ...kids) => {
 const nonNull = (xs) => xs.filter(x => x != null);
 
 /* Forget this device's link, back to the token screen: another user's link (or token) then switches users. */
-function signOut() {
+async function signOut() {
+  try { await OFFLINE.clearMeta(); } catch (_) {}
   localStorage.removeItem(TOKEN_KEY);
   sessionStorage.setItem("signedOut", "1");
   location.replace("/books");
@@ -558,13 +597,607 @@ function tokenScreen(message) {
   input.focus();
 }
 
-async function api(method, path, body, signal) {
-  const r = await fetch(path, {
-    method, cache: "no-cache", headers: { Authorization: "Bearer " + TOKEN,
-      ...(body ? { "Content-Type": "application/json" } : {}) },
-    body: body ? JSON.stringify(body) : undefined, signal,
+/* ------------------------------------------------------ online/offline & IndexedDB */
+
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/sw.js").catch(() => {});
+}
+
+const OFFLINE_SCHEMA_VERSION = 1;
+const SUPPORTED_BOOK_FORMAT_VERSION = 1;
+const OFFLINE_DB_NAME = "elvenreader-offline";
+const OFFLINE_CLIP_BATCH = 50;
+
+let IS_ONLINE = navigator.onLine !== false;
+const ONLINE_LISTENERS = new Set();
+function isNetworkError(err) {
+  return !!(err && (err.offline || err.name === "TypeError"));
+}
+function updateNetPills() {
+  document.querySelectorAll(".netpill").forEach(el => {
+    el.classList.toggle("on", IS_ONLINE);
+    el.classList.toggle("off", !IS_ONLINE);
+    el.title = IS_ONLINE ? "Connected to ElvenReader server" : "Offline — showing books saved on this device";
+    const lbl = el.querySelector(".netlbl");
+    if (lbl) lbl.textContent = IS_ONLINE ? "Online" : "Offline";
   });
+}
+function setOnline(online) {
+  const next = !!online;
+  if (IS_ONLINE === next) return;
+  IS_ONLINE = next;
+  updateNetPills();
+  for (const fn of [...ONLINE_LISTENERS]) { try { fn(IS_ONLINE); } catch (_) {} }
+  if (IS_ONLINE) flushAllBookmarks();
+}
+function netPill() {
+  return h("span", {
+    class: "netpill " + (IS_ONLINE ? "on" : "off"),
+    role: "status",
+    title: IS_ONLINE ? "Connected to ElvenReader server" : "Offline — showing books saved on this device",
+  }, h("span", { class: "netdot", "aria-hidden": "true" }), h("span", { class: "netlbl" }, IS_ONLINE ? "Online" : "Offline"));
+}
+let probeInFlight = null;
+async function probeOnline() {
+  if (probeInFlight) return probeInFlight;
+  probeInFlight = fetch("/api/ping", { cache: "no-store" })
+    .then(r => { setOnline(r.ok); return r.ok; })
+    .catch(() => { setOnline(false); return false; })
+    .finally(() => { probeInFlight = null; });
+  return probeInFlight;
+}
+window.addEventListener("online", () => { probeOnline(); });
+window.addEventListener("offline", () => { setOnline(false); });
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && !IS_ONLINE) probeOnline();
+});
+setInterval(() => {
+  if (!IS_ONLINE && document.visibilityState === "visible" && navigator.onLine !== false) probeOnline();
+}, 10000);
+
+function flushAllBookmarks() {
+  if (!TOKEN || !ME.id || !IS_ONLINE) return;
+  const prefix = `elvenreader-bm:${ME.id}:`;
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (!k || !k.startsWith(prefix)) continue;
+    let m;
+    try { m = JSON.parse(localStorage.getItem(k) || "null"); } catch (_) { continue; }
+    if (!m || !m.dirty || typeof m.chapter !== "number") continue;
+    const bookId = k.slice(prefix.length);
+    fetch(`/api/books/${bookId}/bookmark`, {
+      method: "PUT",
+      headers: { Authorization: "Bearer " + TOKEN, "Content-Type": "application/json" },
+      body: JSON.stringify({ chapter: m.chapter, paragraph: m.paragraph || 0 }),
+    }).then(r => {
+      if (!r.ok) return;
+      try {
+        const cur = JSON.parse(localStorage.getItem(k) || "null");
+        if (cur && cur.chapter === m.chapter && cur.paragraph === m.paragraph) {
+          cur.dirty = false;
+          localStorage.setItem(k, JSON.stringify(cur));
+        }
+      } catch (_) {}
+    }).catch(() => {});
+  }
+}
+
+function tokenTag() {
+  let h = 2166136261;
+  for (let i = 0; i < TOKEN.length; i++) h = Math.imul(h ^ TOKEN.charCodeAt(i), 16777619);
+  return (h >>> 0).toString(36);
+}
+function formatBytes(n) {
+  if (!n || n <= 0) return "0 KB";
+  if (n >= 1024 * 1024 * 1024) return (n / (1024 * 1024 * 1024)).toFixed(1) + " GB";
+  if (n >= 1024 * 1024) return (n >= 10 * 1024 * 1024 ? Math.round(n / (1024 * 1024)) : (n / (1024 * 1024)).toFixed(1)) + " MB";
+  return Math.max(1, Math.round(n / 1024)) + " KB";
+}
+
+const OFFLINE = (() => {
+  let dbPromise = null;
+  function open() {
+    if (dbPromise) return dbPromise;
+    if (typeof indexedDB === "undefined") return Promise.reject(new Error("IndexedDB unavailable"));
+    dbPromise = new Promise((resolve, reject) => {
+      const req = indexedDB.open(OFFLINE_DB_NAME, OFFLINE_SCHEMA_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains("meta")) db.createObjectStore("meta", { keyPath: "key" });
+        if (!db.objectStoreNames.contains("books")) db.createObjectStore("books", { keyPath: "id" });
+        if (!db.objectStoreNames.contains("assets")) {
+          const s = db.createObjectStore("assets", { keyPath: "k" });
+          s.createIndex("by_book", "book_id", { unique: false });
+        }
+        if (!db.objectStoreNames.contains("clips")) {
+          const s = db.createObjectStore("clips", { keyPath: "k" });
+          s.createIndex("by_book", "book_id", { unique: false });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => { dbPromise = null; reject(req.error); };
+    });
+    return dbPromise;
+  }
+  const reqP = (r) => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+  const txP = (tx) => new Promise((res, rej) => { tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error || new Error("Transaction aborted")); });
+  async function deleteByBook(storeName, bookId) {
+    const db = await open();
+    const tx = db.transaction(storeName, "readwrite");
+    const idx = tx.objectStore(storeName).index("by_book");
+    await new Promise((res, rej) => {
+      const cur = idx.openKeyCursor(IDBKeyRange.only(bookId));
+      cur.onsuccess = () => {
+        const c = cur.result;
+        if (!c) { res(); return; }
+        tx.objectStore(storeName).delete(c.primaryKey);
+        c.continue();
+      };
+      cur.onerror = () => rej(cur.error);
+    });
+    await txP(tx);
+  }
+  return {
+    async getMeta(key) {
+      try {
+        const db = await open();
+        const r = await reqP(db.transaction("meta", "readonly").objectStore("meta").get(key));
+        return r ? r.value : null;
+      } catch (_) { return null; }
+    },
+    async putMeta(key, value) {
+      try {
+        const db = await open();
+        const tx = db.transaction("meta", "readwrite");
+        tx.objectStore("meta").put({ key, value, updated: Date.now() });
+        await txP(tx);
+      } catch (_) {}
+    },
+    async clearMeta() {
+      const db = await open();
+      const tx = db.transaction("meta", "readwrite");
+      tx.objectStore("meta").clear();
+      await txP(tx);
+    },
+    async getBook(id) {
+      try {
+        const db = await open();
+        return (await reqP(db.transaction("books", "readonly").objectStore("books").get(id))) || null;
+      } catch (_) { return null; }
+    },
+    async listBooks(userId) {
+      try {
+        const db = await open();
+        const all = await reqP(db.transaction("books", "readonly").objectStore("books").getAll());
+        return userId ? all.filter(b => !b.user_id || b.user_id === userId) : all;
+      } catch (_) { return []; }
+    },
+    async putBook(rec) {
+      const db = await open();
+      const tx = db.transaction("books", "readwrite");
+      tx.objectStore("books").put(rec);
+      await txP(tx);
+    },
+    async deleteBook(id) {
+      await deleteByBook("clips", id);
+      await deleteByBook("assets", id);
+      const db = await open();
+      const tx = db.transaction("books", "readwrite");
+      tx.objectStore("books").delete(id);
+      await txP(tx);
+    },
+    async clearClips(id) { await deleteByBook("clips", id); },
+    async getAsset(bookId, path) {
+      try {
+        const db = await open();
+        return (await reqP(db.transaction("assets", "readonly").objectStore("assets").get(bookId + "\0" + path))) || null;
+      } catch (_) { return null; }
+    },
+    async putAsset(bookId, path, hash, blob) {
+      const db = await open();
+      const tx = db.transaction("assets", "readwrite");
+      tx.objectStore("assets").put({ k: bookId + "\0" + path, book_id: bookId, path, hash, blob });
+      await txP(tx);
+    },
+    async deleteAssets(bookId, paths) {
+      if (!paths.length) return;
+      const db = await open();
+      const tx = db.transaction("assets", "readwrite");
+      const s = tx.objectStore("assets");
+      for (const p of paths) s.delete(bookId + "\0" + p);
+      await txP(tx);
+    },
+    async listAssets(bookId) {
+      const db = await open();
+      const out = new Map();
+      const tx = db.transaction("assets", "readonly");
+      const idx = tx.objectStore("assets").index("by_book");
+      await new Promise((res, rej) => {
+        const cur = idx.openCursor(IDBKeyRange.only(bookId));
+        cur.onsuccess = () => {
+          const c = cur.result;
+          if (!c) { res(); return; }
+          const v = c.value;
+          out.set(v.path, { hash: v.hash, size: v.blob ? v.blob.size : 0 });
+          c.continue();
+        };
+        cur.onerror = () => rej(cur.error);
+      });
+      return out;
+    },
+    async getClip(bookId, segId) {
+      try {
+        const db = await open();
+        return (await reqP(db.transaction("clips", "readonly").objectStore("clips").get(bookId + "\0" + segId))) || null;
+      } catch (_) { return null; }
+    },
+    async putClips(items) {
+      if (!items.length) return;
+      const db = await open();
+      const tx = db.transaction("clips", "readwrite");
+      const s = tx.objectStore("clips");
+      for (const it of items) s.put(it);
+      await txP(tx);
+    },
+    async deleteClips(bookId, segIds) {
+      if (!segIds.length) return;
+      const db = await open();
+      const tx = db.transaction("clips", "readwrite");
+      const s = tx.objectStore("clips");
+      for (const sid of segIds) s.delete(bookId + "\0" + sid);
+      await txP(tx);
+    },
+    async listClips(bookId) {
+      const db = await open();
+      const out = new Map();
+      const tx = db.transaction("clips", "readonly");
+      const idx = tx.objectStore("clips").index("by_book");
+      await new Promise((res, rej) => {
+        const cur = idx.openCursor(IDBKeyRange.only(bookId));
+        cur.onsuccess = () => {
+          const c = cur.result;
+          if (!c) { res(); return; }
+          const v = c.value;
+          out.set(v.seg_id, { content: v.content, size: v.blob ? v.blob.size : 0 });
+          c.continue();
+        };
+        cur.onerror = () => rej(cur.error);
+      });
+      return out;
+    },
+  };
+})();
+
+function offlineState(rec, remoteRev) {
+  if (!rec) return "none";
+  if (rec.schema_version !== OFFLINE_SCHEMA_VERSION || (rec.format_version || 1) > SUPPORTED_BOOK_FORMAT_VERSION) {
+    return "incompatible";
+  }
+  if (!rec.complete) return "incomplete";
+  if (remoteRev) {
+    if (remoteRev.format_version && remoteRev.format_version > SUPPORTED_BOOK_FORMAT_VERSION) return "incompatible";
+    if (remoteRev.format_version && rec.format_version !== remoteRev.format_version) return "update_format";
+    if (remoteRev.script_hash && rec.script_hash !== remoteRev.script_hash) return "update";
+    if (rec.mode === "narrator") {
+      if (remoteRev.audio_hash != null && (rec.audio_hash || "") !== (remoteRev.audio_hash || "")) return "update";
+      if (remoteRev.generation != null && rec.generation !== remoteRev.generation) return "update";
+      if (remoteRev.base_narrator_voice && rec.base_narrator_voice !== remoteRev.base_narrator_voice) return "update";
+      if ((remoteRev.voiced_base || 0) !== (rec.voiced_base || 0)) return "update";
+    }
+  }
+  return "ok";
+}
+
+const OFFLINE_JOBS = new Map();
+const OFFLINE_LISTENERS = new Set();
+function notifyOffline(bookId) {
+  for (const fn of [...OFFLINE_LISTENERS]) { try { fn(bookId); } catch (_) {} }
+}
+
+function parseClipFrames(buffer) {
+  const view = new DataView(buffer);
+  const dec = new TextDecoder();
+  const out = [];
+  let off = 0;
+  while (off + 4 <= buffer.byteLength) {
+    const hlen = view.getUint32(off, false);
+    off += 4;
+    if (off + hlen > buffer.byteLength) break;
+    const hdr = JSON.parse(dec.decode(new Uint8Array(buffer, off, hlen)));
+    off += hlen;
+    const size = Number(hdr.size) || 0;
+    if (off + size > buffer.byteLength) break;
+    const blob = new Blob([buffer.slice(off, off + size)], { type: hdr.mime || "audio/ogg" });
+    off += size;
+    out.push({ id: hdr.id, content: hdr.content || "", blob });
+  }
+  return out;
+}
+
+async function fetchBlob(path, signal) {
+  let r;
+  try {
+    r = await fetch(path, { cache: "no-cache", headers: { Authorization: "Bearer " + TOKEN }, signal });
+  } catch (err) {
+    if (err && err.name === "AbortError") throw err;
+    setOnline(false);
+    const e = new Error("Offline"); e.offline = true; throw e;
+  }
   if (r.status === 401) { tokenScreen("The token was not accepted. Enter the current one."); throw new Error("Wrong token"); }
+  if (r.status === 502 || r.status === 503 || r.status === 504) { setOnline(false); const e = new Error("Server unreachable"); e.offline = true; throw e; }
+  setOnline(true);
+  if (!r.ok) return null;
+  return await r.blob();
+}
+
+async function downloadOfflineBook(bookId, mode, summaryHint = null) {
+  if (OFFLINE_JOBS.has(bookId)) return;
+  const ctrl = new AbortController();
+  const job = { bookId, mode, done: 0, total: 1, pct: 0, label: "Checking manifest\u2026", ctrl, error: null };
+  OFFLINE_JOBS.set(bookId, job);
+  notifyOffline(bookId);
+  try {
+    const existing = await OFFLINE.getBook(bookId);
+    const audioFormat = mode === "narrator" ? (TTS_FORMAT === "mp3" ? "mp3" : "opus") : "";
+    let manifest, book, script;
+    for (let pass = 0; pass < 2; pass++) {
+      job.label = pass === 0 ? "Fetching book\u2026" : "Syncing new clips\u2026";
+      notifyOffline(bookId);
+      [manifest, book, script] = await Promise.all([
+        api("GET", `/api/books/${bookId}/offline-manifest`, null, ctrl.signal).then(r => r.data),
+        pass === 0 ? api("GET", `/api/books/${bookId}`, null, ctrl.signal).then(r => r.data) : Promise.resolve(book),
+        api("GET", `/api/books/${bookId}/script`, null, ctrl.signal).then(r => r.data),
+      ]);
+      if ((manifest.format_version || 1) > SUPPORTED_BOOK_FORMAT_VERSION) {
+        throw new Error("Server book format is newer \u2014 reload ElvenReader first.");
+      }
+      if (pass === 0) {
+        // Keep voices cached too so voice names display cleanly offline.
+        api("GET", "/api/voices?all=1", null, ctrl.signal)
+          .then(r => ME.id && OFFLINE.putMeta("voices:" + ME.id, r.data))
+          .catch(() => {});
+        // Mark incomplete before mutating assets/clips so an interrupted sync is never treated as synced.
+        await OFFLINE.putBook({
+          ...(existing || {}),
+          id: bookId,
+          user_id: ME.id,
+          mode,
+          schema_version: OFFLINE_SCHEMA_VERSION,
+          format_version: manifest.format_version || 1,
+          generation: existing ? existing.generation : 0,
+          script_hash: existing ? existing.script_hash : "",
+          base_narrator_voice: manifest.base_narrator_voice || "",
+          audio_format: audioFormat,
+          complete: false,
+          book,
+          script,
+          summary: summaryHint || (existing && existing.summary) || { id: bookId, title: book.title, author: book.author },
+          saved_at: Date.now(),
+        });
+      }
+
+      // 1. Diff cover & chapter illustrations
+      const localAssets = await OFFLINE.listAssets(bookId);
+      const wantAssets = new Map();
+      if (manifest.assets && manifest.assets.cover) {
+        wantAssets.set("__cover__", { hash: manifest.assets.cover.hash, url: `/api/books/${bookId}/cover?w=512` });
+      }
+      for (const [p, info] of Object.entries((manifest.assets && manifest.assets.pictures) || {})) {
+        wantAssets.set(p, { hash: info.hash, url: `/api/books/${bookId}/picture?path=${encodeURIComponent(p)}` });
+      }
+      const dropAssets = [...localAssets.keys()].filter(k => !wantAssets.has(k));
+      if (dropAssets.length) await OFFLINE.deleteAssets(bookId, dropAssets);
+      const fetchAssets = [...wantAssets.entries()].filter(([k, w]) => {
+        const cur = localAssets.get(k);
+        return !cur || cur.hash !== w.hash;
+      });
+
+      // 2. Diff narrator clips
+      let toFetchClips = [];
+      let dropClips = [];
+      const manifestClips = manifest.clips || {};
+      if (mode === "text") {
+        await OFFLINE.clearClips(bookId);
+      } else {
+        if (existing && existing.audio_format && existing.audio_format !== audioFormat) {
+          await OFFLINE.clearClips(bookId);
+        }
+        const localClips = await OFFLINE.listClips(bookId);
+        dropClips = [...localClips.keys()].filter(sid => !(sid in manifestClips));
+        if (dropClips.length) await OFFLINE.deleteClips(bookId, dropClips);
+        toFetchClips = Object.entries(manifestClips).filter(([sid, info]) => {
+          const cur = localClips.get(sid);
+          return !cur || cur.content !== (info[0] || "");
+        }).map(([sid]) => sid);
+      }
+
+      job.total = Math.max(1, fetchAssets.length + toFetchClips.length);
+      job.done = 0;
+      job.pct = 0;
+      notifyOffline(bookId);
+
+      for (const [k, w] of fetchAssets) {
+        if (ctrl.signal.aborted) throw new DOMException("Cancelled", "AbortError");
+        job.label = `Images (${job.done + 1}/${fetchAssets.length})\u2026`;
+        notifyOffline(bookId);
+        const blob = await fetchBlob(w.url, ctrl.signal);
+        if (blob) await OFFLINE.putAsset(bookId, k, w.hash, blob);
+        job.done++;
+        job.pct = Math.min(99, Math.round((job.done / job.total) * 100));
+        notifyOffline(bookId);
+      }
+
+      let drifted = false;
+      if (mode === "narrator" && toFetchClips.length) {
+        let fetchedClips = 0;
+        for (let i = 0; i < toFetchClips.length; i += OFFLINE_CLIP_BATCH) {
+          if (ctrl.signal.aborted) throw new DOMException("Cancelled", "AbortError");
+          const batch = toFetchClips.slice(i, i + OFFLINE_CLIP_BATCH);
+          job.label = `Audio ${fetchedClips}/${toFetchClips.length}\u2026`;
+          notifyOffline(bookId);
+          const r = await api("POST", `/api/books/${bookId}/offline-clips`, { segments: batch, format: audioFormat }, ctrl.signal);
+          const respGen = Number(r.headers.get("X-Elvenbook-Generation") || 0);
+          const respAudioHash = r.headers.get("X-Elvenbook-Audio-Hash") || "";
+          if ((respGen && manifest.generation && respGen !== manifest.generation)
+              || (respAudioHash && manifest.audio_hash && respAudioHash !== manifest.audio_hash)) drifted = true;
+          const frames = parseClipFrames(r.data);
+          await OFFLINE.putClips(frames.map(f => ({
+            k: bookId + "\0" + f.id,
+            book_id: bookId,
+            seg_id: f.id,
+            content: f.content,
+            blob: f.blob,
+          })));
+          fetchedClips += batch.length;
+          job.done += batch.length;
+          job.pct = Math.min(99, Math.round((job.done / job.total) * 100));
+          notifyOffline(bookId);
+        }
+      }
+      if (!drifted) break;
+    }
+
+    // 3. Compute stored size & atomically commit generation/version marker
+    const finalAssets = await OFFLINE.listAssets(bookId);
+    const finalClips = mode === "narrator" ? await OFFLINE.listClips(bookId) : new Map();
+    let bytes = new Blob([JSON.stringify(book), JSON.stringify(script)]).size;
+    for (const a of finalAssets.values()) bytes += a.size;
+    for (const c of finalClips.values()) bytes += c.size;
+    await OFFLINE.putBook({
+      id: bookId,
+      user_id: ME.id,
+      mode,
+      schema_version: OFFLINE_SCHEMA_VERSION,
+      format_version: manifest.format_version || 1,
+      generation: manifest.generation || 0,
+      script_hash: manifest.script_hash || "",
+      audio_hash: manifest.audio_hash || "",
+      base_narrator_voice: manifest.base_narrator_voice || "",
+      segments: manifest.segments || 0,
+      voiced_base: finalClips.size,
+      audio_format: audioFormat,
+      complete: true,
+      book,
+      script,
+      summary: summaryHint || (existing && existing.summary) || { id: bookId, title: book.title, author: book.author },
+      bytes,
+      saved_at: Date.now(),
+    });
+    job.pct = 100;
+  } catch (err) {
+    if (!err || err.name !== "AbortError") {
+      job.error = (err && err.message) || String(err);
+      alert("Offline download failed: " + job.error);
+    }
+  } finally {
+    OFFLINE_JOBS.delete(bookId);
+    notifyOffline(bookId);
+  }
+}
+
+async function removeOfflineBook(bookId) {
+  const job = OFFLINE_JOBS.get(bookId);
+  if (job) job.ctrl.abort();
+  await OFFLINE.deleteBook(bookId);
+  notifyOffline(bookId);
+}
+
+async function openOfflineMenu(anchor, bookSummary, remoteRev = null) {
+  const bookId = bookSummary.id;
+  const rev = remoteRev || bookSummary.offline || null;
+  const job = OFFLINE_JOBS.get(bookId);
+  if (job) {
+    popMenu(anchor, [
+      { label: `Downloading (${job.mode === "narrator" ? "Narrator voiced" : "Text only"}) \u00b7 ${job.pct}%` },
+      { label: job.label },
+      "-",
+      { text: "Cancel download", run: () => job.ctrl.abort() },
+    ]);
+    return;
+  }
+  const rec = await OFFLINE.getBook(bookId);
+  const st = offlineState(rec, IS_ONLINE ? rev : null);
+  const voicedCount = (rev && rev.voiced_base) || 0;
+  const totalSegs = (rev && rev.segments) || 0;
+  const audioBytes = (rev && rev.voiced_base_bytes) || 0;
+  const audioHint = voicedCount > 0
+    ? (totalSegs > 0 && voicedCount < totalSegs
+        ? `Narrator voiced (${Math.round((voicedCount / totalSegs) * 100)}% \u00b7 ~${formatBytes(audioBytes)})`
+        : `Narrator voiced (~${formatBytes(audioBytes)})`)
+    : "Narrator voiced (not pre-voiced yet)";
+  const items = [];
+  if (rec) {
+    const modeLabel = rec.mode === "narrator" ? "Narrator voiced" : "Text only";
+    items.push({ label: `Saved offline \u00b7 ${modeLabel}${rec.bytes ? " (" + formatBytes(rec.bytes) + ")" : ""}` });
+    if (st === "incompatible") {
+      items.push({ label: "Format changed \u2014 update required" });
+    } else if (st === "update" || st === "update_format") {
+      items.push({ label: "Server copy has updates" });
+    } else if (st === "incomplete") {
+      items.push({ label: "Previous download was interrupted" });
+    }
+    if (IS_ONLINE && st !== "ok") {
+      items.push({ text: "\u21BB Update offline copy", run: () => downloadOfflineBook(bookId, rec.mode, bookSummary) });
+    }
+    if (IS_ONLINE && rec.mode === "text") {
+      items.push({
+        text: "Upgrade to " + audioHint,
+        disabled: voicedCount === 0,
+        title: voicedCount === 0 ? "Pre-voiced narrator audio is not ready yet" : "Also download pre-voiced narrator audio",
+        run: () => downloadOfflineBook(bookId, "narrator", bookSummary),
+      });
+    } else if (IS_ONLINE && rec.mode === "narrator") {
+      items.push({
+        text: "Switch to Text only (free audio)",
+        run: () => downloadOfflineBook(bookId, "text", bookSummary),
+      });
+    }
+    items.push("-");
+    items.push({ text: "Remove offline copy", run: () => removeOfflineBook(bookId) });
+  } else {
+    items.push({ label: "Download for offline" });
+    if (!IS_ONLINE) {
+      items.push({ text: "Reconnect to download", disabled: true, run: () => {} });
+    } else {
+      items.push({
+        text: "Text only",
+        title: "Save text, cast, and illustrations for offline reading",
+        run: () => downloadOfflineBook(bookId, "text", bookSummary),
+      });
+      items.push({
+        text: audioHint,
+        disabled: voicedCount === 0,
+        title: voicedCount === 0 ? "Pre-voiced narrator audio is not ready yet" : "Save text, illustrations, and narrator-voiced audio",
+        run: () => downloadOfflineBook(bookId, "narrator", bookSummary),
+      });
+    }
+  }
+  popMenu(anchor, items);
+}
+
+async function api(method, path, body, signal) {
+  let r;
+  try {
+    r = await fetch(path, {
+      method, cache: "no-cache", headers: { Authorization: "Bearer " + TOKEN,
+        ...(body ? { "Content-Type": "application/json" } : {}) },
+      body: body ? JSON.stringify(body) : undefined, signal,
+    });
+  } catch (err) {
+    if (err && err.name === "AbortError") throw err;
+    setOnline(false);
+    const e = new Error("Offline");
+    e.offline = true;
+    throw e;
+  }
+  if (r.status === 401) { setOnline(true); tokenScreen("The token was not accepted. Enter the current one."); throw new Error("Wrong token"); }
+  if (r.status === 502 || r.status === 503 || r.status === 504) {
+    setOnline(false);
+    const e = new Error("Server unreachable (HTTP " + r.status + ")");
+    e.offline = true;
+    throw e;
+  }
+  setOnline(true);
   const ct = r.headers.get("Content-Type") || "";
   const data = ct.includes("json") ? await r.json() : await r.arrayBuffer();
   if (!r.ok) throw new Error((data && data.error) || ("HTTP " + r.status));
@@ -573,8 +1206,16 @@ async function api(method, path, body, signal) {
 const get = (p) => api("GET", p).then(r => r.data);
 
 async function authBlobUrl(path, cache = "no-cache") {
-  const r = await fetch(path, { cache, headers: { Authorization: "Bearer " + TOKEN } });
+  let r;
+  try {
+    r = await fetch(path, { cache, headers: { Authorization: "Bearer " + TOKEN } });
+  } catch (_) {
+    setOnline(false);
+    return null;
+  }
   if (r.status === 401) tokenScreen("The token was not accepted. Enter the current one.");
+  if (r.status === 502 || r.status === 503 || r.status === 504) { setOnline(false); return null; }
+  setOnline(true);
   if (!r.ok) return null;
   return URL.createObjectURL(await r.blob());
 }
@@ -760,22 +1401,27 @@ document.addEventListener("visibilitychange", () => {
 /* The server keeps the GPU on what the site is used for (reading, designing voices, idle). Open pages say
    when someone uses them: interacting with the page, or audio playing. */
 let lastInteract = 0, lastBeat = 0;
-const beat = () => { lastBeat = Date.now(); api("POST", "/api/activity").catch(() => {}); pollGpu(true); };
+const beat = () => {
+  if (!IS_ONLINE || navigator.onLine === false) return;
+  lastBeat = Date.now(); api("POST", "/api/activity").catch(() => {}); pollGpu(true);
+};
 ["pointerdown", "keydown", "wheel", "touchstart"].forEach(ev => addEventListener(ev, () => {
   const quiet = Date.now() - lastInteract > 30000;
   lastInteract = Date.now();
-  if (quiet && TOKEN) beat();  // coming back: tell the server at once so it can get the speech model ready
+  if (quiet && TOKEN && IS_ONLINE) beat();  // coming back: tell the server at once so it can get the speech model ready
 }, { passive: true, capture: true }));
 setInterval(() => {
   const playing = [...PLAYERS].some(a => !a.paused);
-  if (TOKEN && (playing || (document.visibilityState === "visible" && Date.now() - lastInteract < 60000))) beat();
+  if (TOKEN && IS_ONLINE && (playing || (document.visibilityState === "visible" && Date.now() - lastInteract < 60000))) beat();
 }, 30000);
 
 /* A banner while models load or analysis makes room, with progress from how long the load took before. */
 let gpuTimer = null, gpuShown = null;
 async function pollGpu(soon) {
   clearTimeout(gpuTimer);
-  if (!TOKEN || document.visibilityState !== "visible") { gpuTimer = setTimeout(pollGpu, 5000); return; }
+  if (!TOKEN || !IS_ONLINE || navigator.onLine === false || document.visibilityState !== "visible") {
+    gpuTimer = setTimeout(pollGpu, 5000); return;
+  }
   let g = null;
   try { g = (await api("GET", "/api/gpu")).data; } catch (_) {}
   if (g && g.viewer && g.viewer !== VIEWER_VERSION) siteUpdated();
@@ -868,9 +1514,19 @@ function openRoute() {
   else if (routeMatch && routeMatch[1] === "pronunciations") pronunciationsView();
   else if (routeMatch) bookView(routeMatch[1]); else libraryView();
 }
-/* Who this device's token belongs to. */
+/* Who this device's token belongs to (falls back to IndexedDB cache when offline). */
 async function loadMe() {
-  ME = await get("/api/me");
+  const cacheKey = "me:" + tokenTag();
+  try {
+    ME = await get("/api/me");
+    OFFLINE.putMeta(cacheKey, ME);
+    flushAllBookmarks();
+  } catch (e) {
+    if (!isNetworkError(e)) throw e;
+    const cached = await OFFLINE.getMeta(cacheKey);
+    if (!cached) throw new Error("Offline and no cached profile yet. Load ElvenReader once while connected.");
+    ME = cached;
+  }
 }
 if (!TOKEN) tokenScreen(sessionStorage.getItem("signedOut")
   ? "Signed out. Open another user's link, or enter their token." : "This browser doesn't have its link yet.");
@@ -1335,7 +1991,8 @@ function popMenu(anchor, items) {
   };
   const m = h("div", { class: "menu", role: "menu" }, ...items.map(it => it === "-" ? h("hr")
     : it.label ? h("div", { class: "lbl" }, it.label)
-    : h("button", { type: "button", title: it.title || "", onclick: () => { close(); it.run(); } },
+    : h("button", { type: "button", title: it.title || "", disabled: !!it.disabled,
+        onclick: () => { if (it.disabled) return; close(); it.run(); } },
         hasCheck ? checkSlot(!!it.on) : null, h("span", {}, it.text))));
   m._anchor = anchor;
   const off = (e) => {
@@ -1431,6 +2088,11 @@ const MOON_ICON = '<path fill="currentColor" d="M20.4 14.9A8.6 8.6 0 0 1 9.1 3.6
 const GEAR_ICON = '<path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" ' +
   'd="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/>' +
   '<circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.9"/>';
+// A download tray arrow, for offline downloads.
+const DOWNLOAD_ICON = '<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ' +
+  'd="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>';
+const CHECK_CIRCLE_ICON = '<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ' +
+  'd="M20 12a8 8 0 1 1-2.34-5.66M9 12.2l2.1 2.1L16.5 9"/>';
 
 /* The full-screen icons, in the text's colour: four corners pointing out (enter) or turned inside out (leave). */
 function fullscreenIcon(el, leave) {
@@ -1486,12 +2148,25 @@ async function libraryView() {
       svgIcon(h("button", { type: "button", class: "hicon navgear", id: "navGear", hidden: !ME.owner,
         title: "Menu", "aria-label": "Menu", "aria-haspopup": "menu",
         onclick: (e) => openNavMenu(e.currentTarget) }), GEAR_ICON),
-      h("button", { type: "button", class: "mebtn small", title: "Who this device's link belongs to; sign out to change users",
-        onclick: (e) => popMenu(e.currentTarget, EMBEDDED_TOKEN
-          ? [{ label: "This PC always opens as " + ME.name }]
-          : [{ label: "Signed in as " + ME.name },
-             { text: "Sign out", title: "Forget this device's link; open another user's link to switch", run: signOut }]) },
-        "\uD83D\uDC64 " + ME.name)));
+      h("button", { type: "button", class: "mebtn small", title: "Account & connection status",
+        onclick: async (e) => {
+          const anchor = e.currentTarget;
+          const saved = await OFFLINE.listBooks(ME.id);
+          const totalBytes = saved.reduce((s, r) => s + (r.bytes || 0), 0);
+          const items = [
+            { label: (EMBEDDED_TOKEN ? "This PC always opens as " : "Signed in as ") + ME.name },
+            { label: IS_ONLINE ? "Status: Online" : "Status: Offline (local device storage)" },
+            { label: saved.length ? `Offline library: ${saved.length} book${saved.length === 1 ? "" : "s"} (${formatBytes(totalBytes)})` : "Offline library: no books downloaded" },
+          ];
+          if (!IS_ONLINE) items.push({ text: "Check connection now", run: () => probeOnline() });
+          if (!EMBEDDED_TOKEN) {
+            items.push("-");
+            items.push({ text: "Sign out", title: "Forget this device's link; open another user's link to switch", run: signOut });
+          }
+          popMenu(anchor, items);
+        } },
+        h("span", { class: "mename" }, "\uD83D\uDC64 " + ME.name),
+        netPill())));
   const nav = header.querySelector("nav.headnav");
   let fitRaf = 0;
   function fitHeader() {
@@ -1527,19 +2202,72 @@ async function libraryView() {
   };
   window.addEventListener("pageshow", onPageShow);
   // Loaded when the page opens (and after adding or analysing a book here); reload the page for newer progress.
-  async function refresh() {
-    const [{ books }, q] = await Promise.all([
-      get("/api/books"),
-      ME.owner ? get("/api/queue").catch(() => null) : Promise.resolve(null),
-    ]);
-    waitingCount = q
-      ? (q.current ? 1 : 0) + (q.queued || []).length + (q.casting || []).length + (q.narrator_queued || []).length
-      : books.filter(b => b.status === "queued" || b.status === "running").length;
-    if ($("#queueLink")) $("#queueLink").textContent = waitingCount ? `Queue (${waitingCount})` : "Queue";
+  let offlineMap = new Map();
+  let lastBooks = [];
+  const offSlotByBook = new Map();
+  const offlineCovers = new Map();
+
+  function renderOfflineSlot(slot, b) {
+    const rec = offlineMap.get(b.id) || null;
+    const job = OFFLINE_JOBS.get(b.id) || null;
+    const st = offlineState(rec, IS_ONLINE ? b.offline : null);
+    if (job) {
+      slot.replaceChildren(
+        h("div", { class: "offprog" },
+          h("div", { class: "bar" }, h("div", { style: { width: job.pct + "%" } })),
+          h("button", { type: "button", class: "offbtn", title: job.label + " (tap to cancel)",
+            onclick: (e) => { e.preventDefault(); e.stopPropagation(); openOfflineMenu(e.currentTarget, b); } },
+            h("span", {}, `${job.pct}%`))));
+      return;
+    }
+    let label = "\u2B07 Offline", cls = "offbtn", title = "Download for offline reading (Text only or Narrator voiced)";
+    if (rec) {
+      const m = rec.mode === "narrator" ? "Narrator" : "Text";
+      if (st === "incompatible") {
+        label = "\u26A0 Update req."; cls = "offbtn stale"; title = "Book format changed \u2014 update offline copy";
+      } else if (st === "incomplete") {
+        label = "\u21BB Resume offline"; cls = "offbtn stale"; title = "Previous offline download was interrupted";
+      } else if (st === "update" || st === "update_format") {
+        label = `\u21BB Update (${m})`; cls = "offbtn stale"; title = "Server copy changed \u2014 tap to update offline copy";
+      } else {
+        label = `\u2713 ${m}`; cls = "offbtn saved";
+        title = `Saved offline (${rec.mode === "narrator" ? "Text + Narrator voiced" : "Text only"}${rec.bytes ? " \u00b7 " + formatBytes(rec.bytes) : ""})`;
+      }
+    } else if (!IS_ONLINE) {
+      slot.replaceChildren(h("span", { class: "small muted" }, "Not saved offline"));
+      return;
+    }
+    slot.replaceChildren(h("button", {
+      type: "button", class: cls, title,
+      onclick: (e) => { e.preventDefault(); e.stopPropagation(); openOfflineMenu(e.currentTarget, b); },
+    }, h("span", {}, label)));
+  }
+
+  async function refreshOfflineSlots(changedBookId) {
+    const saved = await OFFLINE.listBooks(ME.id);
+    offlineMap = new Map(saved.map(r => [r.id, r]));
+    for (const [bid, slots] of offSlotByBook) {
+      if (changedBookId && bid !== changedBookId) continue;
+      const b = lastBooks.find(x => x.id === bid);
+      if (!b) continue;
+      for (const slot of slots) {
+        if (!slot.isConnected) continue;
+        renderOfflineSlot(slot, b);
+        const cardEl = slot.closest(".book");
+        if (cardEl) cardEl.classList.toggle("unavail", !IS_ONLINE && !offlineMap.has(bid));
+      }
+    }
+  }
+
+  function renderLibrary(books) {
+    lastBooks = books;
+    offSlotByBook.clear();
     const grid = $("#grid");
     if (ME.owner) {
       grid.replaceChildren(...(books.length ? [] : [h("p", { class: "muted" },
-        "No books yet. Use \u201c+ Add book\u201d to upload an EPUB; it is analysed and cast automatically.")]));
+        IS_ONLINE
+          ? "No books yet. Use \u201c+ Add book\u201d to upload an EPUB; it is analysed and cast automatically."
+          : "Offline \u2014 no books downloaded on this device yet.")]));
       continueReading(grid, books);
       fill(grid, books);
     } else {
@@ -1552,13 +2280,14 @@ async function libraryView() {
       continueReading(grid, books);
       grid.append(h("h2", { class: "libhead" }, "Your library",
         mine.length ? h("span", { class: "small muted" }, `${mine.length} book${mine.length === 1 ? "" : "s"}`) : null));
-      if (!mine.length) grid.append(h("p", { class: "muted libnote" }, ME.tester ? "Nothing here yet."
+      if (!mine.length) grid.append(h("p", { class: "muted libnote" }, !IS_ONLINE ? "Offline \u2014 no books downloaded yet."
+        : ME.tester ? "Nothing here yet."
         : "Nothing here yet. Use \u201c+ Add book\u201d to upload an EPUB: " +
           "it is analysed and cast automatically, and it's yours to change. Everyone's books are in the Site library below."));
       fill(grid, mine);
       if (site.length) {
         const inner = h("div", { class: "grid" });
-        const sec = h("details", { class: "libsec", open: siteOpen || undefined,
+        const sec = h("details", { class: "libsec", open: siteOpen || !IS_ONLINE || undefined,
             ontoggle: (e) => { siteOpen = e.target.open; } },
           h("summary", {}, "Site library", h("span", { class: "small muted" },
             `${site.length} book${site.length === 1 ? "" : "s"} \u00b7 read-only`)),
@@ -1569,6 +2298,55 @@ async function libraryView() {
     }
     fitHeader();
   }
+
+  async function refresh() {
+    const saved = await OFFLINE.listBooks(ME.id);
+    offlineMap = new Map(saved.map(r => [r.id, r]));
+    const cacheKey = "books:" + ME.id;
+    let books = null, q = null;
+    try {
+      const [res, qRes] = await Promise.all([
+        get("/api/books"),
+        ME.owner ? get("/api/queue").catch(() => null) : Promise.resolve(null),
+      ]);
+      books = res.books;
+      q = qRes;
+      OFFLINE.putMeta(cacheKey, books);
+    } catch (e) {
+      if (!isNetworkError(e)) throw e;
+      const cached = (await OFFLINE.getMeta(cacheKey)) || [];
+      const byId = new Map(cached.map(b => [b.id, b]));
+      for (const rec of saved) {
+        if (!byId.has(rec.id)) {
+          byId.set(rec.id, {
+            id: rec.id,
+            title: (rec.summary && rec.summary.title) || (rec.book && rec.book.title) || rec.id,
+            author: (rec.summary && rec.summary.author) || (rec.book && rec.book.author) || "",
+            series: (rec.summary && rec.summary.series) || "",
+            words: (rec.summary && rec.summary.words) || 0,
+            quotes: (rec.summary && rec.summary.quotes) || 0,
+            status: "done",
+            lines: (rec.summary && rec.summary.lines) || 0,
+            characters: (rec.summary && rec.summary.characters) || 0,
+            voiced: (rec.summary && rec.summary.voiced) || 0,
+            can_edit: false,
+          });
+        }
+      }
+      books = [...byId.values()];
+    }
+    waitingCount = q
+      ? (q.current ? 1 : 0) + (q.queued || []).length + (q.casting || []).length + (q.narrator_queued || []).length
+      : books.filter(b => b.status === "queued" || b.status === "running").length;
+    if ($("#queueLink")) $("#queueLink").textContent = waitingCount ? `Queue (${waitingCount})` : "Queue";
+    renderLibrary(books);
+  }
+  OFFLINE_LISTENERS.add((bid) => { if (header.isConnected) refreshOfflineSlots(bid); });
+  ONLINE_LISTENERS.add((online) => {
+    if (!header.isConnected) return;
+    if (online) refresh().catch(() => {});
+    else refreshOfflineSlots().catch(() => {});
+  });
   /* "Continue Reading": the books this user opened last (their bookmarks), the most recent first, at most RECENT_MAX,
      on one row like a series (any series; each card says which). */
   function continueReading(grid, books) {
@@ -1659,10 +2437,36 @@ async function libraryView() {
     };
     return box;
   }
+  function paintOfflineCover(bookId, el) {
+    let p = offlineCovers.get(bookId);
+    if (!p) {
+      p = OFFLINE.getAsset(bookId, "__cover__").then(a => (a && a.blob) ? URL.createObjectURL(a.blob) : null);
+      offlineCovers.set(bookId, p);
+    }
+    p.then(u => {
+      if (!u || el.classList.contains("sheet")) return;
+      el.replaceChildren(h("img", { src: u, alt: "" }));
+    });
+  }
   function card(b, showSeries, paint, site) {
     const cover = h("div", { class: "cover" }, b.title);
-    paint(b, cover);
-    return h("a", { class: "book", href: `/books/${b.id}` }, cover,
+    if (IS_ONLINE) paint(b, cover);
+    if (offlineMap.has(b.id)) paintOfflineCover(b.id, cover);
+    const offSlot = h("div", { class: "offrow" });
+    if (!offSlotByBook.has(b.id)) offSlotByBook.set(b.id, []);
+    offSlotByBook.get(b.id).push(offSlot);
+    renderOfflineSlot(offSlot, b);
+    const unavail = !IS_ONLINE && !offlineMap.has(b.id);
+    return h("a", {
+      class: "book" + (unavail ? " unavail" : ""),
+      href: `/books/${b.id}`,
+      onclick: (e) => {
+        if (!IS_ONLINE && !offlineMap.has(b.id)) {
+          e.preventDefault();
+          alert(`“${b.title}” is not downloaded for offline reading. Reconnect and tap Offline to save it.`);
+        }
+      },
+    }, cover,
       h("div", { class: "info" },
         h("div", { class: "title" }, b.title),
         h("div", { class: "muted small au" }, b.author),
@@ -1675,13 +2479,14 @@ async function libraryView() {
         h("div", { class: "small muted lines" }, `${b.lines} lines \u00b7 ${b.characters} characters \u00b7 ${b.voiced} voiced`),
         b.can_edit === false && !site ? h("div", { class: "small muted ro", title: "You can read and listen; only the books you added can be changed" },
           "\uD83D\uDD12 Read-only") : null,
-        b.can_edit !== false && (b.status === "none" || b.status === "error") ? h("button", { class: "small", style: { marginTop: "6px", marginRight: "4px" },
+        b.can_edit !== false && IS_ONLINE && (b.status === "none" || b.status === "error") ? h("button", { class: "small", style: { marginTop: "6px", marginRight: "4px" },
           title: "Put it back in the analysis queue; it continues where it stopped",
           onclick: async (e) => {
             e.preventDefault(); e.stopPropagation();
             try { await api("POST", `/api/books/${b.id}/analyze`); } catch (err) { alert(err.message); }
             refresh();
-          } }, b.lines ? "Continue analysis" : "Analyse") : null));
+          } }, b.lines ? "Continue analysis" : "Analyse") : null,
+        offSlot));
   }
   refresh().catch(e => tokenScreen.shown || $("#grid").replaceChildren(h("p", {}, "Error: " + e.message)));
 }
@@ -3222,13 +4027,29 @@ async function bookView(id) {
   app.classList.toggle("no-char", !st.characterization);
   app.replaceChildren(h("p", { style: { padding: "20px" } }, "Loading\u2026"));
   let mark = {};
+  st.offlineRec = await OFFLINE.getBook(id);
+  st.offlineRev = null;
   try {
     [st.book, st.script, mark] = await Promise.all([get(`/api/books/${id}`), get(`/api/books/${id}/script`),
       get(`/api/books/${id}/bookmark`).catch(() => ({}))]);
   } catch (e) {
     if (tokenScreen.shown) return;
-    app.replaceChildren(h("p", { style: { padding: "20px" } }, "Could not load this book: " + e.message, " ", h("a", { href: "/books" }, "Back")));
-    return;
+    if (isNetworkError(e) && st.offlineRec && st.offlineRec.book && st.offlineRec.script) {
+      if (offlineState(st.offlineRec, null) === "incompatible") {
+        app.replaceChildren(h("p", { style: { padding: "20px" } },
+          "This offline copy uses a different book format and needs to be updated while online. ",
+          h("a", { href: "/books" }, "Back to library")));
+        return;
+      }
+      st.book = st.offlineRec.book;
+      st.script = st.offlineRec.script;
+      mark = {};
+    } else {
+      app.replaceChildren(h("p", { style: { padding: "20px" } },
+        isNetworkError(e) ? "Offline \u2014 this book is not downloaded on this device. " : ("Could not load this book: " + e.message + " "),
+        h("a", { href: "/books" }, "Back to library")));
+      return;
+    }
   }
   if ("scrollRestoration" in history) history.scrollRestoration = "manual";
   st.bookNarrator = st.script.base_narrator_voice || "";
@@ -3297,6 +4118,10 @@ async function bookView(id) {
       h("button", { class: "iconbtn", id: "sideBtn", title: "Show or hide the chapters and cast", onclick: () => toggleSide() }, "\u2630"),
       h("h1", { id: "bookTitle", title: st.book.title }, st.book.title),
       h("span", { class: "muted small", id: "status" }), h("span", { class: "grow" }),
+      netPill(),
+      h("button", { class: "hicon", id: "offlineBtn", "aria-label": "Offline download",
+        title: "Download for offline reading (Text only or Narrator voiced)",
+        onclick: (e) => openOfflineMenu(e.currentTarget, { id, title: st.book.title, author: st.book.author }, st.offlineRev) }),
       h("button", { class: "hicon", id: "sleepBtn", "aria-label": "Sleep timer", onclick: (e) => sleepClick(e.currentTarget) }),
       st.script.can_edit === false ? h("span", { class: "small muted", title: "You can read and listen; only the books you added can be changed" },
         "\uD83D\uDD12 Read-only")
@@ -3331,6 +4156,57 @@ async function bookView(id) {
         personIcon(h("button", { id: "narratorBtn", title: "Narrator voice", onclick: (e) => narratorMenu(e.currentTarget) })),
         fullscreenIcon(h("button", { id: "fullBtn", title: "Reading mode: full screen, just the text (F)",
           onclick: () => setReading(!document.body.classList.contains("reading")) })))));
+
+  function renderOfflineBtn() {
+    const btn = $("#offlineBtn");
+    if (!btn) return;
+    const job = OFFLINE_JOBS.get(id);
+    const rec = st.offlineRec;
+    const state = offlineState(rec, IS_ONLINE ? st.offlineRev : null);
+    btn.classList.remove("on", "saved", "stale");
+    if (job) {
+      svgIcon(btn, DOWNLOAD_ICON);
+      btn.classList.add("on");
+      btn.append(h("span", { class: "left" }, job.pct + "%"));
+      btn.title = `${job.label} (${job.pct}%) \u2014 tap to cancel`;
+      return;
+    }
+    if (rec && state === "ok") {
+      svgIcon(btn, CHECK_CIRCLE_ICON);
+      btn.classList.add("saved");
+      btn.title = `Saved offline (${rec.mode === "narrator" ? "Text + Narrator voiced" : "Text only"}${rec.bytes ? " \u00b7 " + formatBytes(rec.bytes) : ""})`;
+    } else if (rec) {
+      svgIcon(btn, DOWNLOAD_ICON);
+      btn.classList.add("stale");
+      btn.title = state === "incompatible" ? "Offline format changed \u2014 update required"
+        : state === "incomplete" ? "Offline download incomplete \u2014 tap to resume"
+        : "Offline copy has updates \u2014 tap to update";
+    } else {
+      svgIcon(btn, DOWNLOAD_ICON);
+      btn.title = "Download for offline reading (Text only or Narrator voiced)";
+    }
+  }
+  renderOfflineBtn();
+  const syncOfflineMeta = async () => {
+    st.offlineRec = await OFFLINE.getBook(id);
+    if (IS_ONLINE && !st.offlineRev) {
+      try {
+        const f = await get(`/api/books/${id}/file`);
+        if (f && f.exists) st.offlineRev = f;
+        else if (f && f.offline) st.offlineRev = f.offline;
+        const books = await OFFLINE.getMeta("books:" + ME.id);
+        const match = Array.isArray(books) ? books.find(b => b.id === id) : null;
+        if (match && match.offline) st.offlineRev = { ...(st.offlineRev || {}), ...match.offline };
+      } catch (_) {}
+    }
+    renderOfflineBtn();
+  };
+  syncOfflineMeta();
+  OFFLINE_LISTENERS.add((bid) => {
+    if (!$("#offlineBtn")) return;
+    if (!bid || bid === id) OFFLINE.getBook(id).then(r => { st.offlineRec = r; renderOfflineBtn(); });
+  });
+  ONLINE_LISTENERS.add(() => { if ($("#offlineBtn")) syncOfflineMeta(); });
 
   /* Full-screen reading: header, sidebar and player go away; Esc, the button or leaving full screen ends it. */
   let ctlTimer = null;
@@ -3800,7 +4676,15 @@ async function bookView(id) {
     const img = h("img", { class: ornament ? "orn" : "pic", alt: ornament ? "" : "Illustration" });
     const fig = h("figure", { class: "pic" }, img);
     const cached = st.pictures[path];
-    (cached || (st.pictures[path] = authBlobUrl(`/api/books/${id}/picture?path=${encodeURIComponent(path)}`))).then(url => {
+    const loadPic = async () => {
+      if (st.offlineRec) {
+        const local = await OFFLINE.getAsset(id, path);
+        if (local && local.blob) return URL.createObjectURL(local.blob);
+      }
+      if (!IS_ONLINE) return null;
+      return authBlobUrl(`/api/books/${id}/picture?path=${encodeURIComponent(path)}`);
+    };
+    (cached || (st.pictures[path] = loadPic())).then(url => {
       if (!url) { fig.remove(); return; }
       img.onload = () => {
         if (ornament) { if (img.naturalHeight > 120) img.className = "pic"; return; }
@@ -3919,12 +4803,35 @@ async function bookView(id) {
     return req;
   }
 
+  async function resolveUnitAudio(i, playing, units, seq, signal) {
+    const req = unitRequest(i, playing, units, seq);
+    const u = units[i];
+    const rec = st.offlineRec;
+    const canUseOfflineClip = Boolean(
+      rec && rec.mode === "narrator" && u && u.segId
+      && offlineState(rec, null) !== "incompatible"
+      && (!IS_ONLINE || (req.variant === "base" && (!req.voice || !rec.base_narrator_voice || req.voice === rec.base_narrator_voice)))
+    );
+    if (canUseOfflineClip) {
+      const clip = await OFFLINE.getClip(st.id, u.segId);
+      if (signal && signal.aborted) throw new DOMException("Aborted", "AbortError");
+      if (clip && clip.blob) return URL.createObjectURL(clip.blob);
+    }
+    if (!IS_ONLINE) {
+      if (!rec || rec.mode !== "narrator") {
+        throw new Error("Offline \u2014 download Narrator voiced to listen offline");
+      }
+      throw new Error("Offline \u2014 audio not downloaded for this passage");
+    }
+    return api("POST", "/api/tts", req, signal).then(speechUrl);
+  }
+
   const AHEAD = 10;  // passages synthesized ahead of the one playing
   function fetchUnit(i, playing) {
     if (!st.units[i]) return null;
     if (!st.fetches.has(i)) {
       const ctrl = new AbortController();
-      const promise = api("POST", "/api/tts", unitRequest(i, playing), ctrl.signal).then(speechUrl);
+      const promise = resolveUnitAudio(i, playing, st.units, i, ctrl.signal);
       promise.catch(() => {});  // a cancelled look-ahead isn't an error
       st.fetches.set(i, { promise, ctrl });
     }
@@ -3965,7 +4872,7 @@ async function bookView(id) {
     for (let i = 0; i < Math.min(want, w.units.length); i++) {
       if (w.fetches.has(i)) continue;
       const ctrl = new AbortController();
-      const promise = api("POST", "/api/tts", unitRequest(i, playing, w.units, st.units.length + i), ctrl.signal).then(speechUrl);
+      const promise = resolveUnitAudio(i, playing, w.units, st.units.length + i, ctrl.signal);
       promise.catch(() => {});
       w.fetches.set(i, { promise, ctrl });
     }
@@ -4009,12 +4916,24 @@ async function bookView(id) {
       if (back) gotoChapter(st.chapter - 1);
       playFrom(0);
     });
-    authBlobUrl(`/api/books/${id}/cover?w=512`).then(u => { st.coverUrl = u; }).catch(() => {});
+    (async () => {
+      if (st.offlineRec) {
+        const local = await OFFLINE.getAsset(id, "__cover__");
+        if (local && local.blob) { st.coverUrl = URL.createObjectURL(local.blob); return; }
+      }
+      if (IS_ONLINE) st.coverUrl = await authBlobUrl(`/api/books/${id}/cover?w=512`);
+    })().catch(() => {});
   }
 
   const CHAR_FALLBACK_MS = 30000;
   async function playFrom(i) {
     stopPlayback();
+    if (!IS_ONLINE && st.characterization && st.offlineRec && st.offlineRec.mode === "narrator") {
+      st.characterization = false;
+      if (st.bookNarrator) st.narrator = "";
+      flushAudio();
+      renderCharacterization(); renderSelectors(); renderCast(); renderVoiceNames();
+    }
     const session = (st.session = Symbol("play"));
     playLabel(true);
     keepAlive().play().catch(() => {});
@@ -4372,13 +5291,21 @@ async function bookView(id) {
   function follow() {
     if (!BUSY.includes(st.script.status)) return;
     setTimeout(async () => {
-      const before = Object.keys(st.script.lines).length;
-      st.script = await get(`/api/books/${st.id}/script`);
-      st.bookNarrator = st.script.base_narrator_voice || "";
-      if (st.script.can_edit !== false) st.narrator = st.script.narrator_voice || "";
-      renderStatus(); renderCast(); renderSelectors();
-      if (Object.keys(st.script.lines).length !== before && !st.session && !$("#dlg").open) renderText();
-      if (!BUSY.includes(st.script.status)) { st.voices = (await get("/api/voices?all=1")).voices; renderAll(); }
+      if (!IS_ONLINE) { follow(); return; }
+      try {
+        const before = Object.keys(st.script.lines).length;
+        st.script = await get(`/api/books/${st.id}/script`);
+        st.bookNarrator = st.script.base_narrator_voice || "";
+        if (st.script.can_edit !== false) st.narrator = st.script.narrator_voice || "";
+        renderStatus(); renderCast(); renderSelectors();
+        if (Object.keys(st.script.lines).length !== before && !st.session && !$("#dlg").open) renderText();
+        if (!BUSY.includes(st.script.status)) {
+          const v = await get("/api/voices?all=1");
+          st.voices = v.voices;
+          if (ME.id) OFFLINE.putMeta("voices:" + ME.id, v);
+          renderAll();
+        }
+      } catch (_) {}
       follow();
     }, 10000);
   }
@@ -4404,8 +5331,16 @@ async function bookView(id) {
 
   renderAll();
   get("/api/voices?all=1").then(v => {
-    st.voices = v.voices; st.defaultVoice = v.default; renderSelectors(); renderCast(); renderVoiceNames();
-  }).catch(() => {});
+    st.voices = v.voices; st.defaultVoice = v.default;
+    if (ME.id) OFFLINE.putMeta("voices:" + ME.id, v);
+    renderSelectors(); renderCast(); renderVoiceNames();
+  }).catch(async () => {
+    const cached = ME.id ? await OFFLINE.getMeta("voices:" + ME.id) : null;
+    if (cached && cached.voices) {
+      st.voices = cached.voices; st.defaultVoice = cached.default;
+      renderSelectors(); renderCast(); renderVoiceNames();
+    }
+  });
   follow();
   if (toLine) {
     resuming = true;
