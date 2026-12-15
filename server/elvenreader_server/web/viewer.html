@@ -303,16 +303,15 @@
     header .hicon.stale { color:#ffa94d; }
   }
   header .hicon .left { font-size:12px; font-weight:600; margin-left:2px; font-variant-numeric:tabular-nums; }
-  .netpill { display:inline-flex; align-items:center; gap:5px; font-size:11.5px; font-weight:600; line-height:1.2;
-    padding:2px 7px; border-radius:999px; border:1px solid var(--line); background:var(--bg); color:var(--muted); white-space:nowrap; flex:none; }
-  .netpill .netdot { width:7px; height:7px; border-radius:50%; flex:none; background:currentColor; }
-  .netpill.on { color:#2b8a3e; border-color:#3cb44b55; }
-  .netpill.off { color:#d9480f; border-color:#f5823166; }
+  .netstat { display:inline-flex; align-items:center; justify-content:center; line-height:0; flex:none; color:var(--muted); }
+  .netstat svg { display:block; }
+  .netstat.on { color:#2b8a3e; }
+  .netstat.off { color:#d9480f; }
   @media (prefers-color-scheme: dark) {
-    .netpill.on { color:#69db7c; border-color:#69db7c55; }
-    .netpill.off { color:#ffa94d; border-color:#ffa94d66; }
+    .netstat.on { color:#69db7c; }
+    .netstat.off { color:#ffa94d; }
   }
-  header.bookhead .netpill.on { display:none; }
+  header.bookhead .netstat.on { display:none; }
   .iconbtn { border:0; background:none; padding:2px 5px; color:var(--muted); line-height:1; border-radius:5px; flex:none; }
   .iconbtn:hover { color:var(--accent); background:var(--line); }
   .iconbtn svg { display:block; } .iconbtn.del:hover { color:#e5534b; }
@@ -613,14 +612,25 @@ const ONLINE_LISTENERS = new Set();
 function isNetworkError(err) {
   return !!(err && (err.offline || err.name === "TypeError"));
 }
+const NET_ON_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" ' +
+  'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M5 12.55a11 11 0 0 1 14.08 0"/>' +
+  '<path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="19.5" r="1.3" fill="currentColor" stroke="none"/></svg>';
+const NET_OFF_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" ' +
+  'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M2 2l20 20"/><path d="M1.42 9a15.9 15.9 0 0 1 4.7-2.88"/><path d="M10.71 5.05A16 16 0 0 1 22.58 9"/>' +
+  '<path d="M5 12.55a10.94 10.94 0 0 1 5.17-2.39"/><path d="M16.72 11.06A10.94 10.94 0 0 1 19 12.55"/>' +
+  '<path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="19.5" r="1.3" fill="currentColor" stroke="none"/></svg>';
+function paintNetIcon(el) {
+  el.classList.toggle("on", IS_ONLINE);
+  el.classList.toggle("off", !IS_ONLINE);
+  const label = IS_ONLINE ? "Online — connected to ElvenReader server" : "Offline — showing books saved on this device";
+  el.title = label;
+  el.setAttribute("aria-label", label);
+  el.innerHTML = IS_ONLINE ? NET_ON_SVG : NET_OFF_SVG;
+}
 function updateNetPills() {
-  document.querySelectorAll(".netpill").forEach(el => {
-    el.classList.toggle("on", IS_ONLINE);
-    el.classList.toggle("off", !IS_ONLINE);
-    el.title = IS_ONLINE ? "Connected to ElvenReader server" : "Offline — showing books saved on this device";
-    const lbl = el.querySelector(".netlbl");
-    if (lbl) lbl.textContent = IS_ONLINE ? "Online" : "Offline";
-  });
+  document.querySelectorAll(".netstat").forEach(paintNetIcon);
 }
 function setOnline(online) {
   const next = !!online;
@@ -631,11 +641,9 @@ function setOnline(online) {
   if (IS_ONLINE) flushAllBookmarks();
 }
 function netPill() {
-  return h("span", {
-    class: "netpill " + (IS_ONLINE ? "on" : "off"),
-    role: "status",
-    title: IS_ONLINE ? "Connected to ElvenReader server" : "Offline — showing books saved on this device",
-  }, h("span", { class: "netdot", "aria-hidden": "true" }), h("span", { class: "netlbl" }, IS_ONLINE ? "Online" : "Offline"));
+  const el = h("span", { class: "netstat", role: "status" });
+  paintNetIcon(el);
+  return el;
 }
 let probeInFlight = null;
 async function probeOnline() {
