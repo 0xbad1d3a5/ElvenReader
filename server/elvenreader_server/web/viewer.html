@@ -610,7 +610,20 @@ async function activeServiceWorker() {
   if (!("serviceWorker" in navigator)) return null;
   try {
     const reg = await navigator.serviceWorker.ready;
-    return (reg && reg.active) || navigator.serviceWorker.controller || null;
+    const sw = (reg && reg.active) || navigator.serviceWorker.controller || null;
+    if (!sw) return null;
+    const alive = await new Promise((resolve) => {
+      const ch = new MessageChannel();
+      const t = setTimeout(() => resolve(false), 1200);
+      ch.port1.onmessage = () => { clearTimeout(t); resolve(true); };
+      try { sw.postMessage({ type: "offline-ping" }, [ch.port2]); }
+      catch (_) { clearTimeout(t); resolve(false); }
+    });
+    if (!alive) {
+      if (reg && reg.update) reg.update().catch(() => {});
+      return null;
+    }
+    return sw;
   } catch (_) {
     return null;
   }
@@ -942,7 +955,7 @@ function syncSwJobs(jobs) {
   const touched = new Set();
   const nextIds = new Set(jobs.map(j => j.bookId));
   for (const [bid, cur] of [...OFFLINE_JOBS.entries()]) {
-    if (cur.viaSw && !nextIds.has(bid)) {
+    if (cur.viaSw && !cur.preparing && !nextIds.has(bid)) {
       OFFLINE_JOBS.delete(bid);
       touched.add(bid);
     }
@@ -1084,16 +1097,16 @@ async function startWindowBackgroundFetch(bookId, mode, audioFormat, summaryHint
   const bgId = `elven-${bookId}-${Date.now()}`;
   const requests = [];
   const assetUrls = {};
-  let downloadTotal = 0;
+  let expectedBytes = 0;
   for (const [k, w] of fetchAssets) {
     const fullUrl = new URL(w.url, location.origin).href;
     assetUrls[fullUrl] = { key: k, hash: w.hash };
-    downloadTotal += w.size || 0;
+    expectedBytes += w.size || 0;
     requests.push(new Request(fullUrl, { headers: { Authorization: "Bearer " + TOKEN } }));
   }
   for (let i = 0; i < toFetchClips.length; i += OFFLINE_CLIP_BATCH) {
     const batch = toFetchClips.slice(i, i + OFFLINE_CLIP_BATCH);
-    for (const sid of batch) downloadTotal += (manifestClips[sid] && manifestClips[sid][1]) || 0;
+    for (const sid of batch) expectedBytes += ((manifestClips[sid] && manifestClips[sid][1]) || 0) + 110;
     const clipUrl = new URL(
       `/api/books/${bookId}/offline-clips?format=${encodeURIComponent(audioFormat)}&segments=${encodeURIComponent(batch.join(","))}`,
       location.origin
@@ -1102,16 +1115,23 @@ async function startWindowBackgroundFetch(bookId, mode, audioFormat, summaryHint
   }
 
   await OFFLINE.putMeta("bgjob:" + bgId, {
-    bgId, bookId, mode, userId: ME.id, audioFormat, summary: summaryHint, manifest, book, script, assetUrls,
+    bgId, bookId, mode, userId: ME.id, token: TOKEN, audioFormat, summary: summaryHint,
+    expectedBytes, manifest, book, script, assetUrls,
   });
   try {
+    // Pass downloadTotal: 0 so Chromium never aborts with "download-total-exceeded" on framing/cover variance;
+    // progress % is computed from expectedBytes in sw.js.
     await reg.backgroundFetch.fetch(bgId, requests, {
       title: `Downloading ${book.title || bookId}`,
-      downloadTotal,
+      downloadTotal: 0,
     });
+    report("offline-bg-start", { bookId, requests: requests.length, expectedBytes });
+    const cur = OFFLINE_JOBS.get(bookId);
+    if (cur) cur.preparing = false;
     reg.active.postMessage({ type: "offline-bg-attached", bgId, bookId });
     return true;
-  } catch (_) {
+  } catch (err) {
+    report("offline-bg-fallback", { bookId, msg: String((err && err.message) || err).slice(0, 200) });
     await OFFLINE.deleteMeta("bgjob:" + bgId);
     return false;
   }
@@ -1122,7 +1142,7 @@ async function downloadOfflineBook(bookId, mode, summaryHint = null) {
   const audioFormat = mode === "narrator" ? (TTS_FORMAT === "mp3" ? "mp3" : "opus") : "";
   const sw = await activeServiceWorker();
   if (sw) {
-    OFFLINE_JOBS.set(bookId, { bookId, mode, done: 0, total: 1, pct: 0, label: "Starting\u2026", viaSw: true });
+    OFFLINE_JOBS.set(bookId, { bookId, mode, done: 0, total: 1, pct: 0, label: "Starting\u2026", viaSw: true, preparing: true });
     notifyOffline(bookId);
     try {
       if (await startWindowBackgroundFetch(bookId, mode, audioFormat, summaryHint)) return;
@@ -1132,6 +1152,8 @@ async function downloadOfflineBook(bookId, mode, summaryHint = null) {
       alert("Offline download failed: " + ((err && err.message) || String(err)));
       return;
     }
+    const cur = OFFLINE_JOBS.get(bookId);
+    if (cur) cur.preparing = false;
     sw.postMessage({
       type: "offline-start",
       bookId,

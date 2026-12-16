@@ -319,13 +319,26 @@ async function commitCompletedBook({ bookId, userId, mode, audioFormat, manifest
   });
 }
 
-function attachBgProgress(bg, job) {
+async function swReport(token, kind, data) {
+  if (!token) return;
+  try {
+    await fetch("/api/client-log", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify({ kind, sw: CACHE, ...data }),
+    });
+  } catch (_) {}
+}
+
+function attachBgProgress(bg, job, expectedBytes = 0) {
   const sync = () => {
     if (!JOBS.has(job.bookId)) return;
-    if (bg.downloadTotal > 0) {
-      job.pct = Math.min(99, Math.round((bg.downloaded / bg.downloadTotal) * 100));
+    const denom = expectedBytes || bg.downloadTotal || 0;
+    if (denom > 0 && bg.downloaded > 0) {
+      job.pct = Math.min(99, Math.round((bg.downloaded / denom) * 100));
     }
-    job.label = `Background download (${job.pct}%)\u2026`;
+    const mb = bg.downloaded > 0 ? `${(bg.downloaded / (1024 * 1024)).toFixed(1)} MB` : "";
+    job.label = mb ? `Background download (${mb})\u2026` : "Background download\u2026";
     broadcastJobs();
   };
   bg.addEventListener("progress", sync);
@@ -341,18 +354,19 @@ async function reconcileBgJobs() {
       if (!meta || !meta.bookId || JOBS.has(meta.bookId)) continue;
       const bg = await self.registration.backgroundFetch.get(bgId);
       if (!bg) continue;
+      const denom = meta.expectedBytes || bg.downloadTotal || 0;
       const job = {
         bookId: meta.bookId,
         mode: meta.mode,
         done: 0,
         total: 100,
-        pct: bg.downloadTotal > 0 ? Math.min(99, Math.round((bg.downloaded / bg.downloadTotal) * 100)) : 0,
+        pct: denom > 0 ? Math.min(99, Math.round((bg.downloaded / denom) * 100)) : 0,
         label: "Background download\u2026",
         bgId,
         ctrl: null,
       };
       JOBS.set(meta.bookId, job);
-      attachBgProgress(bg, job);
+      attachBgProgress(bg, job, meta.expectedBytes || 0);
     }
   } catch (_) {}
 }
@@ -522,6 +536,7 @@ async function startDownload({ bookId, mode, token, userId, audioFormat, summary
     await commitCompletedBook({ bookId, userId, mode, audioFormat: fmt, manifest, book, script, summary, existing });
     job.pct = 100;
     JOBS.delete(bookId);
+    await swReport(token, "offline-done", { bookId, mode, via: "sw" });
     await broadcast({ type: "offline-done", bookId, jobs: publicJobs() });
   } catch (err) {
     JOBS.delete(bookId);
@@ -529,7 +544,9 @@ async function startDownload({ bookId, mode, token, userId, audioFormat, summary
     if (err && err.name === "AbortError") {
       await broadcastJobs();
     } else {
-      await broadcast({ type: "offline-error", bookId, error: (err && err.message) || String(err), jobs: publicJobs() });
+      const msg = (err && err.message) || String(err);
+      await swReport(token, "offline-error", { bookId, mode, via: "sw", error: msg });
+      await broadcast({ type: "offline-error", bookId, error: msg, jobs: publicJobs() });
     }
   } finally {
     if (!handedToBgFetch && JOBS.get(bookId) === job) {
@@ -563,6 +580,12 @@ async function cancelDownload(bookId) {
 
 self.addEventListener("message", (event) => {
   const msg = event.data || {};
+  if (msg.type === "offline-ping") {
+    if (event.ports && event.ports[0]) {
+      event.ports[0].postMessage({ ok: true, cache: CACHE });
+    }
+    return;
+  }
   if (msg.type === "offline-status" || msg.type === "offline-bg-attached") {
     event.waitUntil(reconcileBgJobs().then(broadcastJobs));
   } else if (msg.type === "offline-start") {
@@ -580,10 +603,12 @@ self.addEventListener("message", (event) => {
 
 /* ------------------------------------------------------ Background Fetch handlers */
 
-async function saveBgRecords(bg, meta, strict) {
+async function saveBgRecords(bg, meta, strict, onStep) {
   const records = await bg.matchAll();
   const assetUrls = meta.assetUrls || {};
-  for (const record of records) {
+  let saved = 0, badStatus = 0;
+  for (let i = 0; i < records.length; i++) {
+    const record = records[i];
     let res;
     try {
       res = await record.responseReady;
@@ -592,6 +617,7 @@ async function saveBgRecords(bg, meta, strict) {
       continue;
     }
     if (!res || !res.ok) {
+      if (!badStatus && res) badStatus = res.status;
       if (strict) throw new Error(`HTTP ${res ? res.status : 0}`);
       continue;
     }
@@ -610,7 +636,12 @@ async function saveBgRecords(bg, meta, strict) {
         blob: f.blob,
       })));
     }
+    saved++;
+    if (onStep && (i % 4 === 0 || i === records.length - 1)) {
+      onStep(i + 1, records.length);
+    }
   }
+  return { saved, total: records.length, badStatus };
 }
 
 self.addEventListener("backgroundfetchsuccess", (event) => {
@@ -618,8 +649,16 @@ self.addEventListener("backgroundfetchsuccess", (event) => {
   event.waitUntil((async () => {
     const meta = await DB.getMeta("bgjob:" + bg.id);
     if (!meta) return;
+    const job = JOBS.get(meta.bookId) || {
+      bookId: meta.bookId, mode: meta.mode, done: 0, total: 100, pct: 99, label: "Saving to device\u2026", bgId: bg.id, ctrl: null,
+    };
+    JOBS.set(meta.bookId, job);
     try {
-      await saveBgRecords(bg, meta, true);
+      await saveBgRecords(bg, meta, true, (done, total) => {
+        job.pct = 99;
+        job.label = `Saving to device (${done}/${total})\u2026`;
+        broadcastJobs();
+      });
       const existing = await DB.getBook(meta.bookId);
       await commitCompletedBook({
         bookId: meta.bookId,
@@ -634,13 +673,16 @@ self.addEventListener("backgroundfetchsuccess", (event) => {
       });
       await DB.deleteMeta("bgjob:" + bg.id);
       JOBS.delete(meta.bookId);
+      await swReport(meta.token, "offline-done", { bookId: meta.bookId, mode: meta.mode, via: "bgfetch", downloaded: bg.downloaded });
       await event.updateUI({ title: `Saved offline: ${(meta.book && meta.book.title) || meta.bookId}` }).catch(() => {});
       await broadcast({ type: "offline-done", bookId: meta.bookId, jobs: publicJobs() });
     } catch (err) {
       await DB.deleteMeta("bgjob:" + bg.id).catch(() => {});
       JOBS.delete(meta.bookId);
+      const msg = (err && err.message) || String(err);
+      await swReport(meta.token, "offline-error", { bookId: meta.bookId, via: "bgfetch-save", error: msg });
       await event.updateUI({ title: `Download failed: ${(meta.book && meta.book.title) || meta.bookId}` }).catch(() => {});
-      await broadcast({ type: "offline-error", bookId: meta.bookId, error: (err && err.message) || String(err), jobs: publicJobs() });
+      await broadcast({ type: "offline-error", bookId: meta.bookId, error: msg, jobs: publicJobs() });
     }
   })());
 });
@@ -650,15 +692,21 @@ self.addEventListener("backgroundfetchfail", (event) => {
   event.waitUntil((async () => {
     const meta = await DB.getMeta("bgjob:" + bg.id);
     if (!meta) return;
-    await saveBgRecords(bg, meta, false).catch(() => {});
+    const stats = await saveBgRecords(bg, meta, false).catch(() => ({ saved: 0, total: 0, badStatus: 0 }));
     await refreshStoredBytes(meta.bookId).catch(() => {});
     await DB.deleteMeta("bgjob:" + bg.id).catch(() => {});
     JOBS.delete(meta.bookId);
-    await event.updateUI({ title: `Download paused: ${(meta.book && meta.book.title) || meta.bookId}` }).catch(() => {});
+    const reason = bg.failureReason || "unknown";
+    await swReport(meta.token, "offline-bg-fail", {
+      bookId: meta.bookId, reason, downloaded: bg.downloaded, downloadTotal: bg.downloadTotal,
+      saved: stats.saved, total: stats.total, badStatus: stats.badStatus,
+    });
+    const detail = stats.badStatus ? `${reason} (HTTP ${stats.badStatus})` : reason;
+    await event.updateUI({ title: `Download failed (${detail}): ${(meta.book && meta.book.title) || meta.bookId}` }).catch(() => {});
     await broadcast({
       type: "offline-error",
       bookId: meta.bookId,
-      error: "Background download interrupted \u2014 tap Resume offline to continue.",
+      error: `Background download failed (${detail}) \u2014 tap Resume offline to retry.`,
       jobs: publicJobs(),
     });
   })());
