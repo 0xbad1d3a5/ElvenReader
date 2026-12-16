@@ -351,16 +351,25 @@ async function reconcileBgJobs() {
     const ids = await self.registration.backgroundFetch.getIds();
     for (const bgId of ids) {
       const meta = await DB.getMeta("bgjob:" + bgId);
-      if (!meta || !meta.bookId || JOBS.has(meta.bookId)) continue;
+      if (!meta || !meta.bookId) continue;
       const bg = await self.registration.backgroundFetch.get(bgId);
       if (!bg) continue;
       const denom = meta.expectedBytes || bg.downloadTotal || 0;
+      const pct = denom > 0 ? Math.min(99, Math.round((bg.downloaded / denom) * 100)) : 0;
+      const existing = JOBS.get(meta.bookId);
+      if (existing) {
+        existing.pct = pct;
+        if (bg.downloaded > 0) {
+          existing.label = `Background download (${(bg.downloaded / (1024 * 1024)).toFixed(1)} MB)\u2026`;
+        }
+        continue;
+      }
       const job = {
         bookId: meta.bookId,
         mode: meta.mode,
         done: 0,
         total: 100,
-        pct: denom > 0 ? Math.min(99, Math.round((bg.downloaded / denom) * 100)) : 0,
+        pct,
         label: "Background download\u2026",
         bgId,
         ctrl: null,

@@ -633,6 +633,7 @@ const OFFLINE_SCHEMA_VERSION = 1;
 const SUPPORTED_BOOK_FORMAT_VERSION = 1;
 const OFFLINE_DB_NAME = "elvenreader-offline";
 const OFFLINE_CLIP_BATCH = 50;
+const OFFLINE_BG_CLIP_BATCH = 300;
 
 let IS_ONLINE = navigator.onLine !== false;
 const ONLINE_LISTENERS = new Set();
@@ -1104,8 +1105,8 @@ async function startWindowBackgroundFetch(bookId, mode, audioFormat, summaryHint
     expectedBytes += w.size || 0;
     requests.push(new Request(fullUrl, { headers: { Authorization: "Bearer " + TOKEN } }));
   }
-  for (let i = 0; i < toFetchClips.length; i += OFFLINE_CLIP_BATCH) {
-    const batch = toFetchClips.slice(i, i + OFFLINE_CLIP_BATCH);
+  for (let i = 0; i < toFetchClips.length; i += OFFLINE_BG_CLIP_BATCH) {
+    const batch = toFetchClips.slice(i, i + OFFLINE_BG_CLIP_BATCH);
     for (const sid of batch) expectedBytes += ((manifestClips[sid] && manifestClips[sid][1]) || 0) + 110;
     const clipUrl = new URL(
       `/api/books/${bookId}/offline-clips?format=${encodeURIComponent(audioFormat)}&segments=${encodeURIComponent(batch.join(","))}`,
@@ -1119,11 +1120,11 @@ async function startWindowBackgroundFetch(bookId, mode, audioFormat, summaryHint
     expectedBytes, manifest, book, script, assetUrls,
   });
   try {
-    // Pass downloadTotal: 0 so Chromium never aborts with "download-total-exceeded" on framing/cover variance;
-    // progress % is computed from expectedBytes in sw.js.
+    // Give Android's download notification a real % progress bar with +5% headroom so it never hits download-total-exceeded.
+    const safeTotal = expectedBytes > 0 ? Math.ceil(expectedBytes * 1.05) + 65536 : 0;
     await reg.backgroundFetch.fetch(bgId, requests, {
       title: `Downloading ${book.title || bookId}`,
-      downloadTotal: 0,
+      downloadTotal: safeTotal,
     });
     report("offline-bg-start", { bookId, requests: requests.length, expectedBytes });
     const cur = OFFLINE_JOBS.get(bookId);
