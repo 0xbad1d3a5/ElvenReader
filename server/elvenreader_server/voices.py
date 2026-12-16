@@ -45,8 +45,6 @@ class Voice:
     clone: str = ""
     # Structured acoustic traits used to design this voice (voice_spec.py); None for legacy/uploaded voices.
     voice_spec: dict | None = None
-    # Keep even if source == "character" and no book references it (e.g. external caller voice).
-    protected: bool = False
     # Set by the store, not persisted.
     wav_path: Path | None = field(default=None, compare=False)
 
@@ -55,9 +53,12 @@ class Voice:
         d.pop("wav_path", None)
         if d.get("voice_spec") is None:
             d.pop("voice_spec", None)
-        if not d.get("protected"):
-            d.pop("protected", None)
         return d
+
+    @property
+    def is_narrator(self) -> bool:
+        """Whether this voice is available as a book/site narrator (excludes character and external voices)."""
+        return self.source not in ("character", "external")
 
     @property
     def is_recording(self) -> bool:
@@ -168,7 +169,7 @@ class VoiceStore:
 
     def list(self) -> list[Voice]:
         voices = [v for p in sorted(self.root.glob("*.json")) if (v := self._load(p))]
-        return sorted(voices, key=lambda v: (v.source == "character", v.name.lower()))
+        return sorted(voices, key=lambda v: (not v.is_narrator, v.name.lower()))
 
     def get(self, voice_id: str | None) -> Voice | None:
         if not voice_id or not _ID_RE.match(voice_id):
@@ -181,7 +182,7 @@ class VoiceStore:
             return v
         # Your own voices (imported or uploaded) before designed ones, which are mostly made for characters.
         rank = {"voicestudio": 0, "upload": 1}
-        voices = sorted((v for v in self.list() if v.source != "character"),
+        voices = sorted((v for v in self.list() if v.is_narrator),
                         key=lambda v: (rank.get(v.source, 2), v.name.lower()))
         return voices[0] if voices else None
 
@@ -199,7 +200,6 @@ class VoiceStore:
         voice_id: str | None = None,
         recorded: bool | None = None,
         voice_spec: dict | None = None,
-        protected: bool = False,
     ) -> Voice:
         voice_id = voice_id or secrets.token_hex(4)
         if not _ID_RE.match(voice_id):
@@ -223,7 +223,6 @@ class VoiceStore:
             audio_sha=_sha_file(dest),
             recorded=source == "upload" if recorded is None else recorded,  # a voice made from your own clip
             voice_spec=voice_spec,
-            protected=protected,
         )
         voice.wav_path = dest
         self._save(voice)

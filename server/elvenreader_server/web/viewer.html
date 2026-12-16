@@ -2129,7 +2129,7 @@ async function bookSettingsView(id) {
     ].filter(Boolean);
 
     // Base narrator (pre-voiced read)
-    const narrVoices = voices.voices.filter(v => v.source !== "character");
+    const narrVoices = voices.voices.filter(v => v.source !== "character" && v.source !== "external");
     const curBaseVoice = (script && script.base_narrator_voice) || "";
     const baseSel = h("select", { style: { minWidth: "14em" } },
       ...narrVoices.map(v => h("option", { value: v.id }, v.name)));
@@ -3476,50 +3476,60 @@ async function voicesView() {
     const q = ($("#vsearch").value || "").trim().toLowerCase();
     const matches = (v) => !q || [v.name, v.description, v.instruct, usedByText(v)].join(" ").toLowerCase().includes(q);
     const isPool = (v) => v.id.startsWith("pool-");
-    const narrators = voices.filter(v => !isPool(v) && v.source !== "character" && matches(v));
+    const isExternal = (v) => !isPool(v) && v.source === "external";
+    const narrators = voices.filter(v => !isPool(v) && v.source !== "character" && v.source !== "external" && matches(v));
     const pooled = voices.filter(v => isPool(v) && matches(v))
       .sort((a, b) => (poolRank(a.id) - poolRank(b.id)) || a.name.localeCompare(b.name));
+    const externals = voices.filter(v => isExternal(v) && matches(v));
     const characters = voices.filter(v => !isPool(v) && v.source === "character" && matches(v));
-    const table = (list, isNarrator) => h("table", { class: "vt" },
+    const table = (list, emptyLabel) => h("table", { class: "vt" },
       h("tr", {}, h("th", {}, ""), h("th", {}, "Voice"), h("th", {}, "Used by"), h("th", {}, "")),
       ...list.map(v => h("tr", {},
         h("td", {}, h("button", { title: "Play the reference clip", onclick: () => playPath(`/api/voices/${v.id}/audio`) }, "\u25B6")),
         h("td", {}, h("div", {}, h("b", {}, v.name),
           h("span", { class: "muted small" }, ` \u00b7 ${v.source}${v.language ? " \u00b7 " + v.language : ""}`)),
           h("div", { class: "small muted" }, v.description || v.instruct || "")),
-        h("td", { class: "small" }, isNarrator && !v.used_by.length ? h("span", { class: "muted" }, "Available for any book") : usedByText(v)),
+        h("td", { class: "small" }, emptyLabel && !v.used_by.length ? h("span", { class: "muted" }, emptyLabel) : usedByText(v)),
         h("td", {}, h("button", { onclick: () => openVoiceEditor(v.id, { onChange: load }) }, "Edit")))));
-    const totalNarr = voices.filter(v => !isPool(v) && v.source !== "character").length;
+    const totalNarr = voices.filter(v => !isPool(v) && v.source !== "character" && v.source !== "external").length;
     const totalPool = voices.filter(isPool).length;
-    const totalChar = voices.length - totalNarr - totalPool;
+    const totalExt = voices.filter(isExternal).length;
+    const totalChar = voices.length - totalNarr - totalPool - totalExt;
     const sections = [];
     if (!q || narrators.length) {
       sections.push(
         h("div", { style: { display: "flex", alignItems: "center", gap: "10px", margin: "14px 0 6px" } },
           h("h3", { style: { margin: 0 } }, `Narrator voices (${narrators.length})`),
           h("button", { class: "primary", onclick: () => newVoice() }, "New voice")),
-        narrators.length ? table(narrators, true) : h("p", { class: "small muted" }, "No narrator voices yet."),
+        narrators.length ? table(narrators, "Available for any book") : h("p", { class: "small muted" }, "No narrator voices yet."),
       );
     }
     if (!q || pooled.length) {
       sections.push(
         h("h3", { style: { margin: "22px 0 6px" } }, `Generic Voice Pool (${pooled.length})`),
-        pooled.length ? table(pooled, false) : h("p", { class: "small muted" }, "No generic pool voices yet."),
+        pooled.length ? table(pooled, null) : h("p", { class: "small muted" }, "No generic pool voices yet."),
+      );
+    }
+    if (externals.length || (!q && totalExt > 0)) {
+      sections.push(
+        h("h3", { style: { margin: "22px 0 6px" } }, `External Voices (${externals.length})`),
+        table(externals, "External API"),
       );
     }
     if (!q || characters.length) {
       sections.push(
         h("h3", { style: { margin: "22px 0 6px" } }, `Character voices (${characters.length})`),
-        characters.length ? table(characters, false) : h("p", { class: "small muted" }, "No character voices yet."),
+        characters.length ? table(characters, null) : h("p", { class: "small muted" }, "No character voices yet."),
       );
     }
-    if (q && !narrators.length && !pooled.length && !characters.length) {
+    if (q && !narrators.length && !pooled.length && !externals.length && !characters.length) {
       sections.push(h("p", { class: "small muted" }, `No voices match \u201c${q}\u201d.`));
     }
     $("#vlist").replaceChildren(
       h("p", { class: "small muted" },
         `${totalNarr} narrator voice${totalNarr === 1 ? "" : "s"}, ` +
         `${totalPool} generic pool voice${totalPool === 1 ? "" : "s"}, ` +
+        (totalExt ? `${totalExt} external voice${totalExt === 1 ? "" : "s"}, ` : "") +
         `${totalChar} character voice${totalChar === 1 ? "" : "s"}. ` +
         "Editing a voice changes it for everyone who uses it, unless you make a copy; the previous version is kept for undo."),
       ...sections,
@@ -4716,7 +4726,7 @@ async function bookView(id) {
   }
 
   // The narrator's voice (per-book MC-matched default when analysed, overridable via the 👤 menu).
-  const narratorVoices = () => st.voices.filter(v => v.source !== "character");
+  const narratorVoices = () => st.voices.filter(v => v.source !== "character" && v.source !== "external");
   const activeNarrator = () => st.narrator || st.bookNarrator || st.defaultVoice;
   function renderCharacterization() {
     app.classList.toggle("no-char", !st.characterization);

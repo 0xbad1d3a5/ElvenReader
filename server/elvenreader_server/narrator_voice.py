@@ -80,13 +80,13 @@ def _resolve_gender_voice(gender: str | None, voices, cfg: ServerConfig) -> str:
         if cfg.narrator_voice_male and voices.get(cfg.narrator_voice_male) is not None:
             return cfg.narrator_voice_male
         for v in voices.list():
-            if v.source != "character" and v.name.strip().casefold() == MALE_VOICE_NAME:
+            if v.is_narrator and v.name.strip().casefold() == MALE_VOICE_NAME:
                 return v.id
     elif gender == "female":
         if cfg.narrator_voice_female and voices.get(cfg.narrator_voice_female) is not None:
             return cfg.narrator_voice_female
         for v in voices.list():
-            if v.source != "character" and v.name.strip().casefold() == FEMALE_VOICE_NAME:
+            if v.is_narrator and v.name.strip().casefold() == FEMALE_VOICE_NAME:
                 return v.id
     default = voices.default(cfg.default_voice)
     return default.id if default is not None else ""

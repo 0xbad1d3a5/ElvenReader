@@ -189,7 +189,7 @@ def settings_json(app: web.Application) -> dict:
         "speech_engine": cfg.default_engine,
         "voice_design_engine": cfg.voice_design_engine,
         "default_voice": default.id if default else "",
-        "voices": [{"id": v.id, "name": v.name} for v in store.list() if v.source != "character"],
+        "voices": [{"id": v.id, "name": v.name} for v in store.list() if v.is_narrator],
         "llm_mode": cfg.llm_mode,
         # Which computer analyses books: "local" (this PC) or "remote" (the inference server, when one is set up).
         "llm_backend": cfg.llm_backend,
@@ -281,7 +281,7 @@ async def settings_put(request: web.Request) -> web.Response:
     voice = _str(body, "default_voice")
     if voice:
         v = app[VOICES_KEY].get(voice)
-        if v is None or v.source == "character":
+        if v is None or not v.is_narrator:
             return _json_error(400, "Choose one of the voices in the list")
         changes["default_voice"] = voice
     from .activity import ACTIVITY_KEY
@@ -339,7 +339,7 @@ async def voices(request: web.Request) -> web.Response:
         return web.json_response({"voices": listing_details(request, store),
                                   "default": default.id if default else None})
     include_characters = request.query.get("all") == "1"
-    items = [v for v in store.list() if include_characters or v.source != "character"]
+    items = [v for v in store.list() if include_characters or v.is_narrator]
     if include_characters:  # not the character voices of books the user may not see
         from .voice_edit import hidden_voices
 

@@ -3595,7 +3595,7 @@ def delete_unused_voices(app: web.Application) -> list[str]:
             keep |= {e.get("voice") for e in data.get("characters", {}).values()}
     voices, deleted = app[VOICES_KEY], []
     for v in voices.list():
-        if v.source == "character" and not v.protected and not is_pool(v.id) and v.id not in keep and voices.delete(v.id):
+        if v.source == "character" and not is_pool(v.id) and v.id not in keep and voices.delete(v.id):
             deleted.append(v.id)
     if deleted:
         logger.info("deleted %d voices nothing uses any more: %s", len(deleted), ", ".join(deleted))
@@ -4508,7 +4508,7 @@ async def patch_narrator_voice(request: web.Request) -> web.Response:
         v = request.app[VOICES_KEY].get(raw.strip())
         if v is None:
             return web.json_response({"error": "No such voice"}, status=400)
-        if v.source == "character":
+        if not v.is_narrator:
             return web.json_response({"error": "Choose one of the narrator voices"}, status=400)
         vid = v.id
     else:
@@ -4550,7 +4550,7 @@ async def patch_base_narrator(request: web.Request) -> web.Response:
     v = request.app[VOICES_KEY].get(raw.strip())
     if v is None:
         return web.json_response({"error": "No such voice"}, status=400)
-    if v.source == "character":
+    if not v.is_narrator:
         return web.json_response({"error": "Choose one of the narrator voices"}, status=400)
     async with store.lock(book_id):
         s = store.script(book_id)
