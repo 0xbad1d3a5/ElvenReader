@@ -1267,6 +1267,232 @@ async def file_forget(request: web.Request) -> web.Response:
     return web.json_response({"forgotten": gone})
 
 
+def _parse_byte_range(header: str | None, total: int) -> tuple[int, int] | str | None:
+    """Parse a single HTTP byte range (RFC 9110). Returns (start, end) inclusive, None (full), or 'invalid' (416)."""
+    if not header:
+        return None
+    h = header.strip()
+    if not h.lower().startswith("bytes="):
+        return None
+    spec = h[6:].strip()
+    if "," in spec or "-" not in spec:
+        return "invalid"
+    left, right = spec.split("-", 1)
+    left, right = left.strip(), right.strip()
+    if total <= 0:
+        return "invalid"
+    try:
+        if left == "":
+            if not right:
+                return "invalid"
+            suffix = int(right)
+            if suffix <= 0:
+                return "invalid"
+            return (max(0, total - suffix), total - 1)
+        start = int(left)
+        end = total - 1 if right == "" else int(right)
+    except ValueError:
+        return "invalid"
+    if start < 0 or end < start or start >= total:
+        return "invalid"
+    return (start, min(end, total - 1))
+
+
+def _build_bundle_plan(app: web.Application, book_id: str) -> dict:
+    """Deterministic virtual byte layout for GET /api/books/{book}/offline-bundle (assets + .base.opus clips)."""
+    from .audio import OPUS_CONTENT_TYPE
+    from .dramatize import DRAMA_STORE_KEY, PICTURE_TYPES, cover_thumbnail, picture_refs
+
+    store = app[DRAMA_STORE_KEY]
+    book = store.book(book_id)
+    if book is None:
+        raise FileNotFoundError(book_id)
+    rev = offline_revision(app, book_id)
+    frames: list[dict] = []
+    offset = 0
+
+    def add_frame(hdr_obj: dict, kind: str, src, payload_size: int) -> None:
+        nonlocal offset
+        hdr = _json_bytes(hdr_obj)
+        prefix = struct.pack(">I", len(hdr)) + hdr
+        end = offset + len(prefix) + payload_size
+        frames.append({
+            "start": offset,
+            "end": end,
+            "prefix": prefix,
+            "kind": kind,
+            "src": src,
+            "size": payload_size,
+        })
+        offset = end
+
+    cover_p = store.cover(book_id)
+    if cover_p and cover_p.exists():
+        thumb = cover_thumbnail(cover_p, 800)
+        sz = thumb.stat().st_size
+        add_frame(
+            {"kind": "asset", "path": "__cover__", "hash": _file_sha16(cover_p), "mime": "image/jpeg", "size": sz},
+            "file",
+            thumb,
+            sz,
+        )
+
+    seen_pics: set[str] = set()
+    for ref in picture_refs(book):
+        if ref in seen_pics:
+            continue
+        seen_pics.add(ref)
+        p = store.picture_file(book_id, ref)
+        if p is None or not p.exists():
+            continue
+        sz = p.stat().st_size
+        mime = PICTURE_TYPES.get(p.suffix.lower(), "application/octet-stream")
+        add_frame(
+            {"kind": "asset", "path": ref, "hash": _file_sha16(p), "mime": mime, "size": sz},
+            "file",
+            p,
+            sz,
+        )
+
+    zip_path: Path | None = None
+    try:
+        reader = _reader(app, book_id)
+    except (ZipFormatError, ValueError, OSError):
+        reader = None
+    if reader is not None:
+        _, z, _, by_base_seg, _ = reader
+        zip_path = z.path
+        for sid in sorted(by_base_seg):
+            entry = by_base_seg[sid]
+            m = z.member(entry["entry"])
+            if m is None:
+                continue
+            add_frame(
+                {
+                    "kind": "clip",
+                    "id": sid,
+                    "content": str(entry.get("content") or ""),
+                    "mime": OPUS_CONTENT_TYPE,
+                    "size": m.size,
+                },
+                "zip",
+                (z, m),
+                m.size,
+            )
+
+    etag = f'"{rev["script_hash"]}-{rev["audio_hash"]}-{offset}"'
+    return {
+        "rev": rev,
+        "frames": frames,
+        "total": offset,
+        "etag": etag,
+        "zip_path": zip_path,
+    }
+
+
+async def offline_bundle(request: web.Request) -> web.StreamResponse:
+    """GET/HEAD /api/books/{book}/offline-bundle: single resumable binary stream of assets + narrator (.base.opus) clips.
+    Supports exact Content-Length, ETag/If-Range, and HTTP Range (206 Partial Content) for Android Background Fetch."""
+    book_id = request.match_info["book"]
+    try:
+        plan = await asyncio.to_thread(_build_bundle_plan, request.app, book_id)
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    except FileNotFoundError:
+        return web.json_response({"error": "No such book"}, status=404)
+    except (ZipFormatError, OSError) as exc:
+        return web.json_response({"error": f"Could not read book file: {exc}"}, status=500)
+
+    total = plan["total"]
+    rev = plan["rev"]
+    etag = plan["etag"]
+    range_hdr = request.headers.get("Range")
+    if_range = request.headers.get("If-Range")
+    if range_hdr and if_range and if_range.strip() != etag:
+        range_hdr = None
+
+    parsed = _parse_byte_range(range_hdr, total)
+    if parsed == "invalid":
+        return web.Response(
+            status=416,
+            headers={"Content-Range": f"bytes */{total}", "Accept-Ranges": "bytes", "ETag": etag},
+        )
+
+    if parsed is None:
+        status = 200
+        start, end = 0, total - 1
+    else:
+        status = 206
+        start, end = parsed
+    content_len = (end - start + 1) if total > 0 else 0
+
+    headers = {
+        "Content-Type": "application/octet-stream",
+        "Content-Length": str(content_len),
+        "Accept-Ranges": "bytes",
+        "ETag": etag,
+        "Cache-Control": "no-store",
+        "X-Elvenbook-Generation": str(rev["generation"]),
+        "X-Elvenbook-Format-Version": str(rev["format_version"]),
+        "X-Elvenbook-Audio-Hash": rev["audio_hash"],
+    }
+    if status == 206:
+        headers["Content-Range"] = f"bytes {start}-{end}/{total}"
+
+    if request.method == "HEAD" or content_len == 0:
+        return web.Response(status=status, body=b"", headers=headers)
+
+    resp = web.StreamResponse(status=status, headers=headers)
+    await resp.prepare(request)
+
+    frames = [fr for fr in plan["frames"] if fr["end"] > start and fr["start"] <= end]
+    zip_path = plan["zip_path"]
+
+    def read_chunk_group(group: list[dict]) -> bytes:
+        out = bytearray()
+        zf = open(zip_path, "rb") if (zip_path and any(fr["kind"] == "zip" for fr in group)) else None
+        try:
+            for fr in group:
+                f_start = max(start, fr["start"]) - fr["start"]
+                f_end = min(end + 1, fr["end"]) - fr["start"]
+                prefix = fr["prefix"]
+                plen = len(prefix)
+                if f_start < plen:
+                    out.extend(prefix[f_start : min(f_end, plen)])
+                p_start = max(0, f_start - plen)
+                p_end = max(0, f_end - plen)
+                if p_end <= p_start:
+                    continue
+                if fr["kind"] == "file":
+                    with open(fr["src"], "rb") as fp:
+                        fp.seek(p_start)
+                        out.extend(fp.read(p_end - p_start))
+                else:
+                    z, m = fr["src"]
+                    data = z._read(zf, m)
+                    out.extend(data[p_start:p_end])
+        finally:
+            if zf is not None:
+                zf.close()
+        return bytes(out)
+
+    # Group frames into ~512 KB streaming writes so memory stays small while throughput stays high.
+    idx = 0
+    while idx < len(frames):
+        group: list[dict] = []
+        gbytes = 0
+        while idx < len(frames) and (not group or gbytes < 512 * 1024):
+            fr = frames[idx]
+            group.append(fr)
+            gbytes += min(end + 1, fr["end"]) - max(start, fr["start"])
+            idx += 1
+        chunk = await asyncio.to_thread(read_chunk_group, group)
+        await resp.write(chunk)
+
+    await resp.write_eof()
+    return resp
+
+
 def setup(app: web.Application) -> None:
     from .app import CONFIG_KEY
 
@@ -1295,5 +1521,6 @@ def setup(app: web.Application) -> None:
     app.router.add_post("/api/books/{book}/file/sync", file_sync)
     app.router.add_post("/api/books/{book}/file/forget", file_forget)
     app.router.add_get("/api/books/{book}/offline-manifest", offline_manifest)
+    app.router.add_get("/api/books/{book}/offline-bundle", offline_bundle)
     app.router.add_get("/api/books/{book}/offline-clips", offline_clips)
     app.router.add_post("/api/books/{book}/offline-clips", offline_clips)

@@ -1095,24 +1095,55 @@ async function startWindowBackgroundFetch(bookId, mode, audioFormat, summaryHint
   initRec.bytes = await OFFLINE.bookBytes(initRec);
   await OFFLINE.putBook(initRec);
 
+  // Abort any stale Background Fetch for this same book before starting a new one.
+  try {
+    const oldIds = await reg.backgroundFetch.getIds();
+    for (const oid of oldIds) {
+      if (!oid.startsWith(`elven-${bookId}-`)) continue;
+      const oldBg = await reg.backgroundFetch.get(oid);
+      if (oldBg) await oldBg.abort().catch(() => {});
+      await OFFLINE.deleteMeta("bgjob:" + oid);
+    }
+  } catch (_) {}
+
   const bgId = `elven-${bookId}-${Date.now()}`;
   const requests = [];
   const assetUrls = {};
   let expectedBytes = 0;
-  for (const [k, w] of fetchAssets) {
-    const fullUrl = new URL(w.url, location.origin).href;
-    assetUrls[fullUrl] = { key: k, hash: w.hash };
-    expectedBytes += w.size || 0;
-    requests.push(new Request(fullUrl, { headers: { Authorization: "Bearer " + TOKEN } }));
-  }
-  for (let i = 0; i < toFetchClips.length; i += OFFLINE_BG_CLIP_BATCH) {
-    const batch = toFetchClips.slice(i, i + OFFLINE_BG_CLIP_BATCH);
-    for (const sid of batch) expectedBytes += ((manifestClips[sid] && manifestClips[sid][1]) || 0) + 110;
-    const clipUrl = new URL(
-      `/api/books/${bookId}/offline-clips?format=${encodeURIComponent(audioFormat)}&segments=${encodeURIComponent(batch.join(","))}`,
+  let safeTotal = 0;
+
+  const totalManifestClips = Object.keys(manifestClips).length;
+  const useSingleBundle = audioFormat === "opus"
+    && totalManifestClips > 0
+    && (localClips.size === 0 || toFetchClips.length >= totalManifestClips * 0.5);
+
+  if (useSingleBundle) {
+    const bundleUrl = new URL(
+      `/api/books/${bookId}/offline-bundle?v=${encodeURIComponent(manifest.audio_hash || "0")}`,
       location.origin
     ).href;
-    requests.push(new Request(clipUrl, { headers: { Authorization: "Bearer " + TOKEN } }));
+    const head = await fetch(bundleUrl, { method: "HEAD", cache: "no-cache", headers: { Authorization: "Bearer " + TOKEN } });
+    if (!head.ok) throw new Error("Bundle unavailable (HTTP " + head.status + ")");
+    expectedBytes = Number(head.headers.get("Content-Length") || 0);
+    safeTotal = expectedBytes;
+    requests.push(new Request(bundleUrl, { headers: { Authorization: "Bearer " + TOKEN } }));
+  } else {
+    for (const [k, w] of fetchAssets) {
+      const fullUrl = new URL(w.url, location.origin).href;
+      assetUrls[fullUrl] = { key: k, hash: w.hash };
+      expectedBytes += w.size || 0;
+      requests.push(new Request(fullUrl, { headers: { Authorization: "Bearer " + TOKEN } }));
+    }
+    for (let i = 0; i < toFetchClips.length; i += OFFLINE_BG_CLIP_BATCH) {
+      const batch = toFetchClips.slice(i, i + OFFLINE_BG_CLIP_BATCH);
+      for (const sid of batch) expectedBytes += ((manifestClips[sid] && manifestClips[sid][1]) || 0) + 110;
+      const clipUrl = new URL(
+        `/api/books/${bookId}/offline-clips?format=${encodeURIComponent(audioFormat)}&segments=${encodeURIComponent(batch.join(","))}`,
+        location.origin
+      ).href;
+      requests.push(new Request(clipUrl, { headers: { Authorization: "Bearer " + TOKEN } }));
+    }
+    safeTotal = expectedBytes > 0 ? Math.ceil(expectedBytes * 1.05) + 65536 : 0;
   }
 
   await OFFLINE.putMeta("bgjob:" + bgId, {
@@ -1120,13 +1151,11 @@ async function startWindowBackgroundFetch(bookId, mode, audioFormat, summaryHint
     expectedBytes, manifest, book, script, assetUrls,
   });
   try {
-    // Give Android's download notification a real % progress bar with +5% headroom so it never hits download-total-exceeded.
-    const safeTotal = expectedBytes > 0 ? Math.ceil(expectedBytes * 1.05) + 65536 : 0;
     await reg.backgroundFetch.fetch(bgId, requests, {
       title: `Downloading ${book.title || bookId}`,
       downloadTotal: safeTotal,
     });
-    report("offline-bg-start", { bookId, requests: requests.length, expectedBytes });
+    report("offline-bg-start", { bookId, requests: requests.length, expectedBytes, bundle: useSingleBundle });
     const cur = OFFLINE_JOBS.get(bookId);
     if (cur) cur.preparing = false;
     reg.active.postMessage({ type: "offline-bg-attached", bgId, bookId });

@@ -612,6 +612,96 @@ self.addEventListener("message", (event) => {
 
 /* ------------------------------------------------------ Background Fetch handlers */
 
+async function unpackBundleStream(res, meta, onProgress) {
+  const dec = new TextDecoder();
+  const clipBatch = [];
+  const flushClips = async () => {
+    if (!clipBatch.length) return;
+    const batch = clipBatch.splice(0, clipBatch.length);
+    await DB.putClips(batch);
+  };
+
+  let state = 0; // 0 = read 4-byte hlen, 1 = read header JSON, 2 = read payload
+  let need = 4;
+  let hdr = null;
+  const chunks = [];
+  let buffered = 0;
+  let bytesRead = 0;
+  let lastReported = 0;
+  const totalBytes = meta.expectedBytes || Number(res.headers.get("Content-Length") || 0);
+
+  const take = (n) => {
+    const out = new Uint8Array(n);
+    let pos = 0;
+    while (pos < n) {
+      const head = chunks[0];
+      const grab = Math.min(head.byteLength, n - pos);
+      out.set(head.subarray(0, grab), pos);
+      pos += grab;
+      if (grab === head.byteLength) chunks.shift();
+      else chunks[0] = head.subarray(grab);
+    }
+    buffered -= n;
+    return out;
+  };
+
+  const processBuffer = async () => {
+    while (buffered >= need) {
+      if (state === 0) {
+        const b = take(4);
+        need = new DataView(b.buffer, b.byteOffset, 4).getUint32(0, false);
+        state = 1;
+      } else if (state === 1) {
+        hdr = JSON.parse(dec.decode(take(need)));
+        need = Number(hdr.size) || 0;
+        state = 2;
+      } else {
+        const payload = need > 0 ? take(need) : new Uint8Array(0);
+        const blob = new Blob([payload], { type: hdr.mime || "application/octet-stream" });
+        if (hdr.kind === "asset" && hdr.path) {
+          await DB.putAsset(meta.bookId, hdr.path, hdr.hash || "", blob);
+        } else if (hdr.id) {
+          clipBatch.push({
+            k: meta.bookId + "\0" + hdr.id,
+            book_id: meta.bookId,
+            seg_id: hdr.id,
+            content: hdr.content || "",
+            blob,
+          });
+          if (clipBatch.length >= 100) await flushClips();
+        }
+        hdr = null;
+        state = 0;
+        need = 4;
+      }
+    }
+  };
+
+  if (res.body && typeof res.body.getReader === "function") {
+    const reader = res.body.getReader();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength) {
+        chunks.push(value);
+        buffered += value.byteLength;
+        bytesRead += value.byteLength;
+        await processBuffer();
+        if (onProgress && totalBytes > 0 && bytesRead - lastReported >= 4 * 1024 * 1024) {
+          lastReported = bytesRead;
+          onProgress(Math.min(99, Math.round((bytesRead / totalBytes) * 100)));
+        }
+      }
+    }
+  } else {
+    const buf = new Uint8Array(await res.arrayBuffer());
+    chunks.push(buf);
+    buffered += buf.byteLength;
+    await processBuffer();
+  }
+  await flushClips();
+}
+
 async function saveBgRecords(bg, meta, strict, onStep) {
   const records = await bg.matchAll();
   const assetUrls = meta.assetUrls || {};
@@ -631,7 +721,11 @@ async function saveBgRecords(bg, meta, strict, onStep) {
       continue;
     }
     const url = record.request.url;
-    if (url in assetUrls) {
+    if (url.includes("/offline-bundle")) {
+      await unpackBundleStream(res, meta, (pct) => {
+        if (onStep) onStep(pct, 100, true);
+      });
+    } else if (url in assetUrls) {
       const info = assetUrls[url];
       const blob = await res.blob();
       if (blob) await DB.putAsset(meta.bookId, info.key, info.hash, blob);
@@ -646,8 +740,8 @@ async function saveBgRecords(bg, meta, strict, onStep) {
       })));
     }
     saved++;
-    if (onStep && (i % 4 === 0 || i === records.length - 1)) {
-      onStep(i + 1, records.length);
+    if (onStep && !url.includes("/offline-bundle") && (i % 4 === 0 || i === records.length - 1)) {
+      onStep(i + 1, records.length, false);
     }
   }
   return { saved, total: records.length, badStatus };
@@ -663,9 +757,9 @@ self.addEventListener("backgroundfetchsuccess", (event) => {
     };
     JOBS.set(meta.bookId, job);
     try {
-      await saveBgRecords(bg, meta, true, (done, total) => {
+      await saveBgRecords(bg, meta, true, (done, total, isPct) => {
         job.pct = 99;
-        job.label = `Saving to device (${done}/${total})\u2026`;
+        job.label = isPct ? `Saving to device (${done}%)\u2026` : `Saving to device (${done}/${total})\u2026`;
         broadcastJobs();
       });
       const existing = await DB.getBook(meta.bookId);

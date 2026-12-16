@@ -832,6 +832,39 @@ async def test_offline_manifest_and_clip_batching_track_versions_and_permissions
     assert resp_get.headers["X-Elvenbook-Audio-Hash"] == m1b["audio_hash"]
     assert unpack(await resp_get.read()) == frames
 
+    # Single-file offline-bundle supports HEAD, full GET, exact byte-range 206 resume, If-Range, and 416.
+    bundle_url = f"/api/books/{BOOK_ID}/offline-bundle"
+    head_r = await client.head(bundle_url, headers=AUTH)
+    assert head_r.status == 200 and head_r.headers["Accept-Ranges"] == "bytes"
+    total_len = int(head_r.headers["Content-Length"])
+    etag = head_r.headers["ETag"]
+    assert total_len > 0 and etag
+
+    full_r = await client.get(bundle_url, headers=AUTH)
+    assert full_r.status == 200
+    full_bytes = await full_r.read()
+    assert len(full_bytes) == total_len
+    bundle_frames = unpack(full_bytes)
+    clip_frames = [(h["id"], h["content"], payload) for h, payload in bundle_frames if h.get("kind") == "clip"]
+    assert clip_frames == sorted([
+        (segs[0]["id"], "cccccccccccccccc", clip_a + b"2"),
+        (segs[1]["id"], "bbbbbbbbbbbbbbbb", clip_b),
+    ])
+
+    # Split byte range right across frame boundaries and verify exact reassembly.
+    mid = total_len // 2
+    p1 = await client.get(bundle_url, headers={**AUTH, "Range": f"bytes=0-{mid - 1}", "If-Range": etag})
+    p2 = await client.get(bundle_url, headers={**AUTH, "Range": f"bytes={mid}-", "If-Range": etag})
+    assert p1.status == 206 and p1.headers["Content-Range"] == f"bytes 0-{mid - 1}/{total_len}"
+    assert p2.status == 206 and p2.headers["Content-Range"] == f"bytes {mid}-{total_len - 1}/{total_len}"
+    assert (await p1.read()) + (await p2.read()) == full_bytes
+
+    # Mismatched If-Range falls back to full 200; unsatisfiable range returns 416.
+    stale_r = await client.get(bundle_url, headers={**AUTH, "Range": "bytes=0-10", "If-Range": '"stale"'})
+    assert stale_r.status == 200 and await stale_r.read() == full_bytes
+    oob_r = await client.get(bundle_url, headers={**AUTH, "Range": f"bytes={total_len + 10}-"})
+    assert oob_r.status == 416
+
     # Updating the book's script invalidates script_hash so offline clients know to update.
     s = store.script(BOOK_ID)
     s["lines"]["c0p1q0"]["delivery"] = "whispering"
@@ -845,7 +878,9 @@ async def test_offline_manifest_and_clip_batching_track_versions_and_permissions
     r_hdr = {"Authorization": f"Bearer {reader['token']}"}
     t_hdr = {"Authorization": f"Bearer {tester['token']}"}
     assert (await client.get(f"/api/books/{BOOK_ID}/offline-manifest", headers=r_hdr)).status == 200
+    assert (await client.get(bundle_url, headers=r_hdr)).status == 200
     assert (await client.post(f"/api/books/{BOOK_ID}/offline-clips", json={"segments": [segs[0]["id"]]}, headers=r_hdr)).status == 200
     assert (await client.get(f"/api/books/{BOOK_ID}/offline-manifest", headers=t_hdr)).status == 404
+    assert (await client.get(bundle_url, headers=t_hdr)).status == 404
     assert (await client.post(f"/api/books/{BOOK_ID}/offline-clips", json={"segments": [segs[0]["id"]]}, headers=t_hdr)).status == 404
 
