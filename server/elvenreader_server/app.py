@@ -1015,7 +1015,7 @@ async def tts(request: web.Request) -> web.StreamResponse:
                     if isinstance(ev, StreamStart):
                         rate = ev.sample_rate
                         if trimmer is None and cfg.trim_silence:
-                            trimmer = SilenceTrimmer(rate)
+                            trimmer = SilenceTrimmer(rate, lead_blip_ms=100, lead_blip_gap_ms=120)
                         if not started:
                             started = True
                             if not fmt:

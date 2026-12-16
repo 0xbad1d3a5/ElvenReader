@@ -28,14 +28,27 @@ class SilenceTrimmer:
         threshold: int = 150,
         keep_lead_ms: int = 20,
         keep_trail_ms: int = 60,
+        lead_blip_ms: int = 0,
+        lead_blip_gap_ms: int = 120,
+        window_ms: int = 10,
     ):
+        self.sample_rate = sample_rate
         self.threshold = threshold
         self.lead_keep = int(sample_rate * keep_lead_ms / 1000) * 2
         self.trail_keep = int(sample_rate * keep_trail_ms / 1000) * 2
+        self.lead_blip_ms = max(0, int(lead_blip_ms))
+        self.lead_blip_gap_ms = max(window_ms, int(lead_blip_gap_ms))
+        self.window_ms = max(1, int(window_ms))
+        self._win_bytes = max(2, int(sample_rate * self.window_ms / 1000) * 2)
         self.started = False
         self._carry = b""  # odd byte split across chunks
         self._lead = bytearray()  # silence seen before the first sound (rolling)
         self._pending = bytearray()  # silence after the most recent sound
+        self._pre = bytearray()  # unexamined bytes while confirming initial speech vs. a leading click
+        self._cand_lead = b""
+        self._cand = bytearray()
+        self._cand_loud_ms = 0
+        self._cand_quiet_ms = 0
 
     def _loud_bounds(self, data: bytes) -> tuple[int, int] | None:
         """Sample indexes of the first and last sample above the threshold."""
@@ -47,6 +60,76 @@ class SilenceTrimmer:
         last = next(i for i in range(len(samples) - 1, -1, -1) if samples[i] > thr or samples[i] < -thr)
         return first, last
 
+    def _window_rms(self, frame: bytes) -> float:
+        x = np.frombuffer(frame, dtype="<i2").astype(np.float32)
+        return float(np.sqrt((x * x).mean())) if len(x) else 0.0
+
+    def _feed_confirm(self, data: bytes) -> bytes:
+        """Confirm initial audio is speech rather than a short leading codec click followed by silence."""
+        self._pre += data
+        pos = 0
+        wb = self._win_bytes
+        while pos + wb <= len(self._pre):
+            frame = bytes(self._pre[pos : pos + wb])
+            pos += wb
+            loud = self._window_rms(frame) >= self.threshold
+            if not self._cand:
+                if not loud:
+                    self._lead += frame
+                    if len(self._lead) > self.lead_keep:
+                        del self._lead[: len(self._lead) - self.lead_keep]
+                    continue
+                self._cand_lead = bytes(self._lead)
+                self._lead.clear()
+                self._cand += frame
+                self._cand_loud_ms = self.window_ms
+                self._cand_quiet_ms = 0
+            else:
+                self._cand += frame
+                if loud:
+                    self._cand_loud_ms += self.window_ms
+                    self._cand_quiet_ms = 0
+                else:
+                    self._cand_quiet_ms += self.window_ms
+
+            if self._cand_loud_ms >= self.lead_blip_ms:
+                # Sustained speech confirmed: emit lead + candidate, then pass remaining bytes to normal mode.
+                self.started = True
+                confirmed = self._cand_lead + bytes(self._cand)
+                rest = bytes(self._pre[pos:])
+                self._pre.clear()
+                self._cand.clear()
+                self._cand_lead = b""
+                self._cand_loud_ms = 0
+                self._cand_quiet_ms = 0
+                return confirmed + (self._feed_started(rest) if rest else b"")
+
+            if self._cand_quiet_ms >= self.lead_blip_gap_ms:
+                # Short burst (< lead_blip_ms) followed by silence: drop the leading click and keep waiting.
+                tail = bytes(self._cand[-self.lead_keep :]) if self.lead_keep else b""
+                self._lead = bytearray(tail)
+                self._cand.clear()
+                self._cand_lead = b""
+                self._cand_loud_ms = 0
+                self._cand_quiet_ms = 0
+
+        if pos:
+            del self._pre[:pos]
+        return b""
+
+    def _feed_started(self, data: bytes) -> bytes:
+        bounds = self._loud_bounds(data)
+        if bounds is None:
+            self._pending += data
+            return b""
+        first, last = bounds
+        out = bytearray()
+        out += self._pending
+        out += data[: first * 2]
+        out += data[first * 2 : (last + 1) * 2]
+        self._pending = bytearray(data[(last + 1) * 2 :])
+        return bytes(out)
+
     def feed(self, data: bytes) -> bytes:
         data = self._carry + data
         if len(data) % 2:
@@ -56,31 +139,41 @@ class SilenceTrimmer:
         if not data:
             return b""
 
+        if not self.started and self.lead_blip_ms > 0:
+            return self._feed_confirm(data)
+
+        if self.started:
+            return self._feed_started(data)
+
         bounds = self._loud_bounds(data)
         if bounds is None:
-            if self.started:
-                self._pending += data
-            else:
-                self._lead += data
-                del self._lead[: max(0, len(self._lead) - self.lead_keep)]
+            self._lead += data
+            del self._lead[: max(0, len(self._lead) - self.lead_keep)]
             return b""
 
         first, last = bounds
-        out = bytearray()
-        if not self.started:
-            self.started = True
-            lead = self._lead + data[: first * 2]
-            out += lead[len(lead) - min(len(lead), self.lead_keep):]
-            self._lead.clear()
-        else:
-            out += self._pending
-            out += data[: first * 2]
+        self.started = True
+        lead = self._lead + data[: first * 2]
+        out = bytearray(lead[len(lead) - min(len(lead), self.lead_keep) :])
+        self._lead.clear()
         out += data[first * 2 : (last + 1) * 2]
         self._pending = bytearray(data[(last + 1) * 2 :])
         return bytes(out)
 
     def flush(self) -> bytes:
         """End of stream: emit a short natural tail of the trailing silence."""
+        if not self.started and self.lead_blip_ms > 0 and self._cand:
+            # Utterance ended while confirming a very short clip (e.g. "Hi"): don't drop it.
+            buf = self._cand_lead + bytes(self._cand) + bytes(self._pre)
+            self._cand.clear()
+            self._cand_lead = b""
+            self._pre.clear()
+            bounds = self._loud_bounds(buf)
+            if bounds is None:
+                return b""
+            _, last = bounds
+            end = min(len(buf), (last + 1) * 2 + self.trail_keep)
+            return buf[:end]
         tail = bytes(self._pending[: self.trail_keep])
         self._pending.clear()
         return tail

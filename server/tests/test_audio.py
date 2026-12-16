@@ -82,6 +82,28 @@ def test_output_is_whole_samples():
     assert len(t.feed(b"\x00")) % 2 == 0
 
 
+def test_streaming_trimmer_drops_leading_voxcpm_click_and_keeps_plosives():
+    # A 60 ms leading click followed by 250 ms silence before real speech is dropped cleanly.
+    data = pcm((0, 20), (500, 60), (0, 250), (4000, 200), (0, 100))
+    t = SilenceTrimmer(SR, threshold=150, keep_lead_ms=20, keep_trail_ms=60, lead_blip_ms=100, lead_blip_gap_ms=120)
+    out = run(t, data)
+    assert out == pcm((0, 20), (4000, 200), (0, 60))
+
+    # Chunk-size invariance holds with lead_blip_ms enabled.
+    t2 = SilenceTrimmer(SR, threshold=150, keep_lead_ms=20, keep_trail_ms=60, lead_blip_ms=100, lead_blip_gap_ms=120)
+    assert run(t2, data, [17, 33, 41, 29, 53, 71, 19]) == out
+
+    # A plosive consonant (20 ms burst + 50 ms stop gap < 120 ms) followed by vowel is preserved intact.
+    plosive = pcm((0, 40), (3000, 20), (0, 50), (4000, 150), (0, 80))
+    t3 = SilenceTrimmer(SR, threshold=150, keep_lead_ms=20, keep_trail_ms=60, lead_blip_ms=100, lead_blip_gap_ms=120)
+    assert run(t3, plosive) == pcm((0, 20), (3000, 20), (0, 50), (4000, 150), (0, 60))
+
+    # A very short standalone utterance (< 100 ms) is still flushed at EOF instead of lost.
+    short = pcm((0, 40), (3000, 60), (0, 80))
+    t4 = SilenceTrimmer(SR, threshold=150, keep_lead_ms=20, keep_trail_ms=60, lead_blip_ms=100, lead_blip_gap_ms=120)
+    assert run(t4, short) == pcm((0, 20), (3000, 60), (0, 60))
+
+
 
 @pytest.mark.parametrize("speed", [0.75, 1.25, 1.5, 2.0])
 def test_time_stretch_changes_duration_not_pitch(speed):
