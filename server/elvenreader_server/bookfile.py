@@ -1119,8 +1119,10 @@ async def offline_manifest(request: web.Request) -> web.Response:
 
 
 async def offline_clips(request: web.Request) -> web.Response:
-    """POST /api/books/{book}/offline-clips {"segments": [...], "format": "opus"|"mp3"}:
-    stream requested narrator-only (.base.opus) clips directly from book.elvenbook in binary frames:
+    """GET or POST /api/books/{book}/offline-clips:
+      POST JSON: {"segments": [...], "format": "opus"|"mp3"}
+      GET query: ?segments=id1,id2,...&format=opus|mp3  (for Background Fetch)
+    Streams requested narrator-only (.base.opus) clips directly from book.elvenbook in binary frames:
       [u32_be header_len][utf8 JSON {"id", "content", "mime", "size"}][raw audio bytes] ..."""
     from .audio import OPUS_CONTENT_TYPE, EncodeError
     from .audio import encode as encode_audio
@@ -1133,13 +1135,19 @@ async def offline_clips(request: web.Request) -> web.Response:
             return web.json_response({"error": "No such book"}, status=404)
     except ValueError as exc:
         return web.json_response({"error": str(exc)}, status=400)
-    try:
-        body = await request.json()
-    except ValueError:
-        return web.json_response({"error": "Body must be JSON"}, status=400)
-    if not isinstance(body, dict):
-        return web.json_response({"error": "Body must be a JSON object"}, status=400)
-    seg_ids = body.get("segments")
+    if request.method == "GET":
+        raw_segs = request.query.get("segments", "")
+        seg_ids = [s.strip() for s in raw_segs.split(",") if s.strip()]
+        fmt = request.query.get("format", "opus").strip().lower()
+    else:
+        try:
+            body = await request.json()
+        except ValueError:
+            return web.json_response({"error": "Body must be JSON"}, status=400)
+        if not isinstance(body, dict):
+            return web.json_response({"error": "Body must be a JSON object"}, status=400)
+        seg_ids = body.get("segments")
+        fmt = str(body.get("format") or "opus").strip().lower()
     if (
         not isinstance(seg_ids, list)
         or not seg_ids
@@ -1150,7 +1158,6 @@ async def offline_clips(request: web.Request) -> web.Response:
             {"error": f"segments must be a list of 1..{OFFLINE_CLIPS_MAX_BATCH} segment ids"},
             status=400,
         )
-    fmt = str(body.get("format") or "opus").strip().lower()
     if fmt not in ("opus", "mp3"):
         return web.json_response({"error": "format must be opus or mp3"}, status=400)
 
@@ -1288,4 +1295,5 @@ def setup(app: web.Application) -> None:
     app.router.add_post("/api/books/{book}/file/sync", file_sync)
     app.router.add_post("/api/books/{book}/file/forget", file_forget)
     app.router.add_get("/api/books/{book}/offline-manifest", offline_manifest)
+    app.router.add_get("/api/books/{book}/offline-clips", offline_clips)
     app.router.add_post("/api/books/{book}/offline-clips", offline_clips)

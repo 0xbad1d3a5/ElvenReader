@@ -823,6 +823,15 @@ async def test_offline_manifest_and_clip_batching_track_versions_and_permissions
         (segs[1]["id"], "bbbbbbbbbbbbbbbb", "audio/ogg; codecs=opus", clip_b),
     ]
 
+    # GET variant (used by Background Fetch) returns the exact same binary frames.
+    resp_get = await client.get(
+        f"/api/books/{BOOK_ID}/offline-clips?format=opus&segments={segs[0]['id']},{segs[1]['id']}",
+        headers=AUTH,
+    )
+    assert resp_get.status == 200
+    assert resp_get.headers["X-Elvenbook-Audio-Hash"] == m1b["audio_hash"]
+    assert unpack(await resp_get.read()) == frames
+
     # Updating the book's script invalidates script_hash so offline clients know to update.
     s = store.script(BOOK_ID)
     s["lines"]["c0p1q0"]["delivery"] = "whispering"

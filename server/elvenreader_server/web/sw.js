@@ -1,0 +1,726 @@
+"use strict";
+
+const CACHE = "elvenreader-shell-__HASH__";
+const SHELL_URLS = ["/books", "/manifest.webmanifest", "/icon.svg"];
+
+const OFFLINE_SCHEMA_VERSION = 1;
+const SUPPORTED_BOOK_FORMAT_VERSION = 1;
+const OFFLINE_DB_NAME = "elvenreader-offline";
+const OFFLINE_CLIP_BATCH = 50;
+
+self.addEventListener("install", (event) => {
+  event.waitUntil(
+    caches.open(CACHE).then((c) => c.addAll(SHELL_URLS)).then(() => self.skipWaiting())
+  );
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    caches.keys()
+      .then((keys) => Promise.all(
+        keys.filter((k) => k.startsWith("elvenreader-shell-") && k !== CACHE).map((k) => caches.delete(k))
+      ))
+      .then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener("fetch", (event) => {
+  const req = event.request;
+  if (req.method !== "GET") return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith("/api/") || url.pathname === "/sw.js") return;
+
+  if (req.mode === "navigate" || url.pathname === "/books" || url.pathname.startsWith("/books/")) {
+    event.respondWith(
+      fetch(req)
+        .then((res) => {
+          if (res && res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE).then((c) => c.put("/books", copy)).catch(() => {});
+          }
+          return res;
+        })
+        .catch(() => caches.open(CACHE).then((c) => c.match("/books")).then((r) => r || Response.error()))
+    );
+    return;
+  }
+
+  if (url.pathname === "/manifest.webmanifest" || url.pathname === "/icon.svg") {
+    event.respondWith(
+      caches.open(CACHE).then((c) =>
+        c.match(url.pathname).then((cached) => {
+          const fresh = fetch(req).then((res) => {
+            if (res && res.ok) c.put(url.pathname, res.clone());
+            return res;
+          }).catch(() => cached);
+          return cached || fresh;
+        })
+      )
+    );
+  }
+});
+
+/* ------------------------------------------------------ IndexedDB offline store */
+
+let dbPromise = null;
+function openDB() {
+  if (dbPromise) return dbPromise;
+  dbPromise = new Promise((resolve, reject) => {
+    const req = indexedDB.open(OFFLINE_DB_NAME, OFFLINE_SCHEMA_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains("meta")) db.createObjectStore("meta", { keyPath: "key" });
+      if (!db.objectStoreNames.contains("books")) db.createObjectStore("books", { keyPath: "id" });
+      if (!db.objectStoreNames.contains("assets")) {
+        const s = db.createObjectStore("assets", { keyPath: "k" });
+        s.createIndex("by_book", "book_id", { unique: false });
+      }
+      if (!db.objectStoreNames.contains("clips")) {
+        const s = db.createObjectStore("clips", { keyPath: "k" });
+        s.createIndex("by_book", "book_id", { unique: false });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => { dbPromise = null; reject(req.error); };
+  });
+  return dbPromise;
+}
+
+const reqP = (r) => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+const txP = (tx) => new Promise((res, rej) => {
+  tx.oncomplete = () => res();
+  tx.onerror = () => rej(tx.error);
+  tx.onabort = () => rej(tx.error || new Error("Transaction aborted"));
+});
+
+async function deleteByBook(storeName, bookId) {
+  const db = await openDB();
+  const tx = db.transaction(storeName, "readwrite");
+  const idx = tx.objectStore(storeName).index("by_book");
+  await new Promise((res, rej) => {
+    const cur = idx.openKeyCursor(IDBKeyRange.only(bookId));
+    cur.onsuccess = () => {
+      const c = cur.result;
+      if (!c) { res(); return; }
+      tx.objectStore(storeName).delete(c.primaryKey);
+      c.continue();
+    };
+    cur.onerror = () => rej(cur.error);
+  });
+  await txP(tx);
+}
+
+const DB = {
+  async getMeta(key) {
+    const db = await openDB();
+    const r = await reqP(db.transaction("meta", "readonly").objectStore("meta").get(key));
+    return r ? r.value : null;
+  },
+  async putMeta(key, value) {
+    const db = await openDB();
+    const tx = db.transaction("meta", "readwrite");
+    tx.objectStore("meta").put({ key, value, updated: Date.now() });
+    await txP(tx);
+  },
+  async deleteMeta(key) {
+    const db = await openDB();
+    const tx = db.transaction("meta", "readwrite");
+    tx.objectStore("meta").delete(key);
+    await txP(tx);
+  },
+  async getBook(id) {
+    const db = await openDB();
+    return (await reqP(db.transaction("books", "readonly").objectStore("books").get(id))) || null;
+  },
+  async putBook(rec) {
+    const db = await openDB();
+    const tx = db.transaction("books", "readwrite");
+    tx.objectStore("books").put(rec);
+    await txP(tx);
+  },
+  async deleteBook(id) {
+    await deleteByBook("clips", id);
+    await deleteByBook("assets", id);
+    const db = await openDB();
+    const tx = db.transaction("books", "readwrite");
+    tx.objectStore("books").delete(id);
+    await txP(tx);
+  },
+  async clearClips(id) { await deleteByBook("clips", id); },
+  async putAsset(bookId, path, hash, blob) {
+    const db = await openDB();
+    const tx = db.transaction("assets", "readwrite");
+    tx.objectStore("assets").put({ k: bookId + "\0" + path, book_id: bookId, path, hash, blob });
+    await txP(tx);
+  },
+  async deleteAssets(bookId, paths) {
+    if (!paths.length) return;
+    const db = await openDB();
+    const tx = db.transaction("assets", "readwrite");
+    const s = tx.objectStore("assets");
+    for (const p of paths) s.delete(bookId + "\0" + p);
+    await txP(tx);
+  },
+  async listAssets(bookId) {
+    const db = await openDB();
+    const out = new Map();
+    const tx = db.transaction("assets", "readonly");
+    const idx = tx.objectStore("assets").index("by_book");
+    await new Promise((res, rej) => {
+      const cur = idx.openCursor(IDBKeyRange.only(bookId));
+      cur.onsuccess = () => {
+        const c = cur.result;
+        if (!c) { res(); return; }
+        const v = c.value;
+        out.set(v.path, { hash: v.hash, size: v.blob ? v.blob.size : 0 });
+        c.continue();
+      };
+      cur.onerror = () => rej(cur.error);
+    });
+    return out;
+  },
+  async putClips(items) {
+    if (!items.length) return;
+    const db = await openDB();
+    const tx = db.transaction("clips", "readwrite");
+    const s = tx.objectStore("clips");
+    for (const it of items) s.put(it);
+    await txP(tx);
+  },
+  async deleteClips(bookId, segIds) {
+    if (!segIds.length) return;
+    const db = await openDB();
+    const tx = db.transaction("clips", "readwrite");
+    const s = tx.objectStore("clips");
+    for (const sid of segIds) s.delete(bookId + "\0" + sid);
+    await txP(tx);
+  },
+  async listClips(bookId) {
+    const db = await openDB();
+    const out = new Map();
+    const tx = db.transaction("clips", "readonly");
+    const idx = tx.objectStore("clips").index("by_book");
+    await new Promise((res, rej) => {
+      const cur = idx.openCursor(IDBKeyRange.only(bookId));
+      cur.onsuccess = () => {
+        const c = cur.result;
+        if (!c) { res(); return; }
+        const v = c.value;
+        out.set(v.seg_id, { content: v.content, size: v.blob ? v.blob.size : 0 });
+        c.continue();
+      };
+      cur.onerror = () => rej(cur.error);
+    });
+    return out;
+  },
+};
+
+function parseClipFrames(buffer) {
+  const view = new DataView(buffer);
+  const dec = new TextDecoder();
+  const out = [];
+  let off = 0;
+  while (off + 4 <= buffer.byteLength) {
+    const hlen = view.getUint32(off, false);
+    off += 4;
+    if (off + hlen > buffer.byteLength) break;
+    const hdr = JSON.parse(dec.decode(new Uint8Array(buffer, off, hlen)));
+    off += hlen;
+    const size = Number(hdr.size) || 0;
+    if (off + size > buffer.byteLength) break;
+    const blob = new Blob([buffer.slice(off, off + size)], { type: hdr.mime || "audio/ogg" });
+    off += size;
+    out.push({ id: hdr.id, content: hdr.content || "", blob });
+  }
+  return out;
+}
+
+/* ------------------------------------------------------ SW offline download manager */
+
+const JOBS = new Map(); // bookId -> { bookId, mode, done, total, pct, label, bgId, ctrl }
+
+function publicJobs() {
+  return [...JOBS.values()].map((j) => ({
+    bookId: j.bookId,
+    mode: j.mode,
+    done: j.done,
+    total: j.total,
+    pct: j.pct,
+    label: j.label,
+    background: !!j.bgId,
+  }));
+}
+
+async function broadcast(msg) {
+  const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  for (const c of clients) {
+    try { c.postMessage(msg); } catch (_) {}
+  }
+}
+
+async function broadcastJobs() {
+  await broadcast({ type: "offline-progress", jobs: publicJobs() });
+}
+
+async function swFetch(path, token, opts = {}) {
+  const headers = { Authorization: "Bearer " + token, ...(opts.headers || {}) };
+  const r = await fetch(path, { cache: "no-cache", ...opts, headers });
+  if (!r.ok) {
+    let msg = "HTTP " + r.status;
+    try {
+      const ct = r.headers.get("Content-Type") || "";
+      if (ct.includes("json")) {
+        const d = await r.json();
+        if (d && d.error) msg = d.error;
+      }
+    } catch (_) {}
+    throw new Error(msg);
+  }
+  return r;
+}
+
+async function commitCompletedBook({ bookId, userId, mode, audioFormat, manifest, book, script, summary, existing }) {
+  const finalAssets = await DB.listAssets(bookId);
+  const finalClips = mode === "narrator" ? await DB.listClips(bookId) : new Map();
+  let bytes = new Blob([JSON.stringify(book), JSON.stringify(script)]).size;
+  for (const a of finalAssets.values()) bytes += a.size;
+  for (const c of finalClips.values()) bytes += c.size;
+  await DB.putBook({
+    id: bookId,
+    user_id: userId,
+    mode,
+    schema_version: OFFLINE_SCHEMA_VERSION,
+    format_version: manifest.format_version || 1,
+    generation: manifest.generation || 0,
+    script_hash: manifest.script_hash || "",
+    audio_hash: manifest.audio_hash || "",
+    base_narrator_voice: manifest.base_narrator_voice || "",
+    segments: manifest.segments || 0,
+    voiced_base: finalClips.size,
+    audio_format: audioFormat,
+    complete: true,
+    book,
+    script,
+    summary: summary || (existing && existing.summary) || { id: bookId, title: book.title, author: book.author },
+    bytes,
+    saved_at: Date.now(),
+  });
+}
+
+function attachBgProgress(bg, job) {
+  const sync = () => {
+    if (!JOBS.has(job.bookId)) return;
+    if (bg.downloadTotal > 0) {
+      job.pct = Math.min(99, Math.round((bg.downloaded / bg.downloadTotal) * 100));
+    }
+    job.label = `Background download (${job.pct}%)\u2026`;
+    broadcastJobs();
+  };
+  bg.addEventListener("progress", sync);
+  sync();
+}
+
+async function reconcileBgJobs() {
+  if (!self.registration || !self.registration.backgroundFetch) return;
+  try {
+    const ids = await self.registration.backgroundFetch.getIds();
+    for (const bgId of ids) {
+      const meta = await DB.getMeta("bgjob:" + bgId);
+      if (!meta || !meta.bookId || JOBS.has(meta.bookId)) continue;
+      const bg = await self.registration.backgroundFetch.get(bgId);
+      if (!bg) continue;
+      const job = {
+        bookId: meta.bookId,
+        mode: meta.mode,
+        done: 0,
+        total: 100,
+        pct: bg.downloadTotal > 0 ? Math.min(99, Math.round((bg.downloaded / bg.downloadTotal) * 100)) : 0,
+        label: "Background download\u2026",
+        bgId,
+        ctrl: null,
+      };
+      JOBS.set(meta.bookId, job);
+      attachBgProgress(bg, job);
+    }
+  } catch (_) {}
+}
+
+async function startDownload({ bookId, mode, token, userId, audioFormat, summary }) {
+  if (!bookId || !token) return;
+  if (JOBS.has(bookId)) {
+    await broadcastJobs();
+    return;
+  }
+  const ctrl = new AbortController();
+  const job = { bookId, mode, done: 0, total: 1, pct: 0, label: "Checking manifest\u2026", bgId: null, ctrl };
+  JOBS.set(bookId, job);
+  await broadcastJobs();
+
+  let handedToBgFetch = false;
+  try {
+    const existing = await DB.getBook(bookId);
+    const fmt = mode === "narrator" ? (audioFormat === "mp3" ? "mp3" : "opus") : "";
+    let manifest, book, script;
+
+    for (let pass = 0; pass < 2; pass++) {
+      job.label = pass === 0 ? "Fetching book\u2026" : "Syncing new clips\u2026";
+      await broadcastJobs();
+
+      const [mRes, bRes, sRes] = await Promise.all([
+        swFetch(`/api/books/${bookId}/offline-manifest`, token, { signal: ctrl.signal }),
+        pass === 0 ? swFetch(`/api/books/${bookId}`, token, { signal: ctrl.signal }) : Promise.resolve(null),
+        swFetch(`/api/books/${bookId}/script`, token, { signal: ctrl.signal }),
+      ]);
+      manifest = await mRes.json();
+      if (pass === 0) book = await bRes.json();
+      script = await sRes.json();
+
+      if ((manifest.format_version || 1) > SUPPORTED_BOOK_FORMAT_VERSION) {
+        throw new Error("Server book format is newer \u2014 reload ElvenReader first.");
+      }
+
+      if (pass === 0) {
+        swFetch("/api/voices?all=1", token, { signal: ctrl.signal })
+          .then((r) => r.json())
+          .then((v) => userId && DB.putMeta("voices:" + userId, v))
+          .catch(() => {});
+        await DB.putBook({
+          ...(existing || {}),
+          id: bookId,
+          user_id: userId,
+          mode,
+          schema_version: OFFLINE_SCHEMA_VERSION,
+          format_version: manifest.format_version || 1,
+          generation: existing ? existing.generation : 0,
+          script_hash: existing ? existing.script_hash : "",
+          audio_hash: existing ? existing.audio_hash : "",
+          base_narrator_voice: manifest.base_narrator_voice || "",
+          audio_format: fmt,
+          complete: false,
+          book,
+          script,
+          summary: summary || (existing && existing.summary) || { id: bookId, title: book.title, author: book.author },
+          saved_at: Date.now(),
+        });
+      }
+
+      // 1. Diff cover & chapter illustrations
+      const localAssets = await DB.listAssets(bookId);
+      const wantAssets = new Map();
+      if (manifest.assets && manifest.assets.cover) {
+        wantAssets.set("__cover__", {
+          hash: manifest.assets.cover.hash,
+          size: manifest.assets.cover.size || 0,
+          url: `/api/books/${bookId}/cover?w=512`,
+        });
+      }
+      for (const [p, info] of Object.entries((manifest.assets && manifest.assets.pictures) || {})) {
+        wantAssets.set(p, {
+          hash: info.hash,
+          size: info.size || 0,
+          url: `/api/books/${bookId}/picture?path=${encodeURIComponent(p)}`,
+        });
+      }
+      const dropAssets = [...localAssets.keys()].filter((k) => !wantAssets.has(k));
+      if (dropAssets.length) await DB.deleteAssets(bookId, dropAssets);
+      const fetchAssets = [...wantAssets.entries()].filter(([k, w]) => {
+        const cur = localAssets.get(k);
+        return !cur || cur.hash !== w.hash;
+      });
+
+      // 2. Diff narrator clips
+      let toFetchClips = [];
+      const manifestClips = manifest.clips || {};
+      if (mode === "text") {
+        await DB.clearClips(bookId);
+      } else {
+        if (existing && existing.audio_format && existing.audio_format !== fmt) {
+          await DB.clearClips(bookId);
+        }
+        const localClips = await DB.listClips(bookId);
+        const dropClips = [...localClips.keys()].filter((sid) => !(sid in manifestClips));
+        if (dropClips.length) await DB.deleteClips(bookId, dropClips);
+        toFetchClips = Object.entries(manifestClips)
+          .filter(([sid, info]) => {
+            const cur = localClips.get(sid);
+            return !cur || cur.content !== (info[0] || "");
+          })
+          .map(([sid]) => sid);
+      }
+
+      // 3. On Android Chrome/Edge (Background Fetch API), hand narrator audio downloads to the OS
+      //    so they survive switching apps, locking the screen, or closing the browser.
+      if (
+        pass === 0
+        && mode === "narrator"
+        && toFetchClips.length > 0
+        && self.registration
+        && self.registration.backgroundFetch
+      ) {
+        const bgId = `elven-${bookId}-${Date.now()}`;
+        const requests = [];
+        const assetUrls = {};
+        let downloadTotal = 0;
+
+        for (const [k, w] of fetchAssets) {
+          const fullUrl = new URL(w.url, self.location.origin).href;
+          assetUrls[fullUrl] = { key: k, hash: w.hash };
+          downloadTotal += w.size || 0;
+          requests.push(new Request(fullUrl, { headers: { Authorization: "Bearer " + token } }));
+        }
+        for (let i = 0; i < toFetchClips.length; i += OFFLINE_CLIP_BATCH) {
+          const batch = toFetchClips.slice(i, i + OFFLINE_CLIP_BATCH);
+          for (const sid of batch) downloadTotal += (manifestClips[sid] && manifestClips[sid][1]) || 0;
+          const clipUrl = new URL(
+            `/api/books/${bookId}/offline-clips?format=${encodeURIComponent(fmt)}&segments=${encodeURIComponent(batch.join(","))}`,
+            self.location.origin
+          ).href;
+          requests.push(new Request(clipUrl, { headers: { Authorization: "Bearer " + token } }));
+        }
+
+        try {
+          await DB.putMeta("bgjob:" + bgId, {
+            bgId, bookId, mode, userId, audioFormat: fmt, summary, manifest, book, script, assetUrls,
+          });
+          const bg = await self.registration.backgroundFetch.fetch(bgId, requests, {
+            title: `Downloading ${book.title || bookId}`,
+            icons: [{ src: "/icon.svg", sizes: "64x64", type: "image/svg+xml" }],
+            downloadTotal,
+          });
+          job.bgId = bgId;
+          job.ctrl = null;
+          attachBgProgress(bg, job);
+          handedToBgFetch = true;
+          return;
+        } catch (_) {
+          // Background Fetch unavailable/denied on this browser: clean up and continue in-SW.
+          await DB.deleteMeta("bgjob:" + bgId).catch(() => {});
+        }
+      }
+
+      // 4. In-Service-Worker download loop (survives in-app page navigation on every browser)
+      job.total = Math.max(1, fetchAssets.length + toFetchClips.length);
+      job.done = 0;
+      job.pct = 0;
+      await broadcastJobs();
+
+      for (const [k, w] of fetchAssets) {
+        if (ctrl.signal.aborted) throw new DOMException("Cancelled", "AbortError");
+        job.label = `Images (${job.done + 1}/${fetchAssets.length})\u2026`;
+        await broadcastJobs();
+        const r = await swFetch(w.url, token, { signal: ctrl.signal });
+        const blob = await r.blob();
+        if (blob) await DB.putAsset(bookId, k, w.hash, blob);
+        job.done++;
+        job.pct = Math.min(99, Math.round((job.done / job.total) * 100));
+        await broadcastJobs();
+      }
+
+      let drifted = false;
+      if (mode === "narrator" && toFetchClips.length) {
+        let fetchedClips = 0;
+        for (let i = 0; i < toFetchClips.length; i += OFFLINE_CLIP_BATCH) {
+          if (ctrl.signal.aborted) throw new DOMException("Cancelled", "AbortError");
+          const batch = toFetchClips.slice(i, i + OFFLINE_CLIP_BATCH);
+          job.label = `Audio ${fetchedClips}/${toFetchClips.length}\u2026`;
+          await broadcastJobs();
+          const r = await swFetch(`/api/books/${bookId}/offline-clips`, token, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ segments: batch, format: fmt }),
+            signal: ctrl.signal,
+          });
+          const respGen = Number(r.headers.get("X-Elvenbook-Generation") || 0);
+          const respAudioHash = r.headers.get("X-Elvenbook-Audio-Hash") || "";
+          if (
+            (respGen && manifest.generation && respGen !== manifest.generation)
+            || (respAudioHash && manifest.audio_hash && respAudioHash !== manifest.audio_hash)
+          ) {
+            drifted = true;
+          }
+          const frames = parseClipFrames(await r.arrayBuffer());
+          await DB.putClips(frames.map((f) => ({
+            k: bookId + "\0" + f.id,
+            book_id: bookId,
+            seg_id: f.id,
+            content: f.content,
+            blob: f.blob,
+          })));
+          fetchedClips += batch.length;
+          job.done += batch.length;
+          job.pct = Math.min(99, Math.round((job.done / job.total) * 100));
+          await broadcastJobs();
+        }
+      }
+      if (!drifted) break;
+    }
+
+    await commitCompletedBook({ bookId, userId, mode, audioFormat: fmt, manifest, book, script, summary, existing });
+    job.pct = 100;
+    JOBS.delete(bookId);
+    await broadcast({ type: "offline-done", bookId, jobs: publicJobs() });
+  } catch (err) {
+    JOBS.delete(bookId);
+    if (err && err.name === "AbortError") {
+      await broadcastJobs();
+    } else {
+      await broadcast({ type: "offline-error", bookId, error: (err && err.message) || String(err), jobs: publicJobs() });
+    }
+  } finally {
+    if (!handedToBgFetch && JOBS.get(bookId) === job) {
+      JOBS.delete(bookId);
+      await broadcastJobs();
+    }
+  }
+}
+
+async function cancelDownload(bookId) {
+  const job = JOBS.get(bookId);
+  if (!job) {
+    await reconcileBgJobs();
+  }
+  const active = JOBS.get(bookId);
+  if (!active) {
+    await broadcastJobs();
+    return;
+  }
+  if (active.bgId && self.registration && self.registration.backgroundFetch) {
+    try {
+      const bg = await self.registration.backgroundFetch.get(active.bgId);
+      if (bg) await bg.abort();
+    } catch (_) {}
+    await DB.deleteMeta("bgjob:" + active.bgId).catch(() => {});
+  }
+  if (active.ctrl) active.ctrl.abort();
+  JOBS.delete(bookId);
+  await broadcastJobs();
+}
+
+self.addEventListener("message", (event) => {
+  const msg = event.data || {};
+  if (msg.type === "offline-status") {
+    event.waitUntil(reconcileBgJobs().then(broadcastJobs));
+  } else if (msg.type === "offline-start") {
+    event.waitUntil(startDownload(msg));
+  } else if (msg.type === "offline-cancel") {
+    event.waitUntil(cancelDownload(msg.bookId));
+  } else if (msg.type === "offline-remove") {
+    event.waitUntil(
+      cancelDownload(msg.bookId)
+        .then(() => DB.deleteBook(msg.bookId))
+        .then(() => broadcast({ type: "offline-removed", bookId: msg.bookId, jobs: publicJobs() }))
+    );
+  }
+});
+
+/* ------------------------------------------------------ Background Fetch handlers */
+
+async function saveBgRecords(bg, meta, strict) {
+  const records = await bg.matchAll();
+  const assetUrls = meta.assetUrls || {};
+  for (const record of records) {
+    let res;
+    try {
+      res = await record.responseReady;
+    } catch (err) {
+      if (strict) throw err;
+      continue;
+    }
+    if (!res || !res.ok) {
+      if (strict) throw new Error(`HTTP ${res ? res.status : 0}`);
+      continue;
+    }
+    const url = record.request.url;
+    if (url in assetUrls) {
+      const info = assetUrls[url];
+      const blob = await res.blob();
+      if (blob) await DB.putAsset(meta.bookId, info.key, info.hash, blob);
+    } else if (url.includes("/offline-clips")) {
+      const frames = parseClipFrames(await res.arrayBuffer());
+      await DB.putClips(frames.map((f) => ({
+        k: meta.bookId + "\0" + f.id,
+        book_id: meta.bookId,
+        seg_id: f.id,
+        content: f.content,
+        blob: f.blob,
+      })));
+    }
+  }
+}
+
+self.addEventListener("backgroundfetchsuccess", (event) => {
+  const bg = event.registration;
+  event.waitUntil((async () => {
+    const meta = await DB.getMeta("bgjob:" + bg.id);
+    if (!meta) return;
+    try {
+      await saveBgRecords(bg, meta, true);
+      const existing = await DB.getBook(meta.bookId);
+      await commitCompletedBook({
+        bookId: meta.bookId,
+        userId: meta.userId,
+        mode: meta.mode,
+        audioFormat: meta.audioFormat,
+        manifest: meta.manifest,
+        book: meta.book,
+        script: meta.script,
+        summary: meta.summary,
+        existing,
+      });
+      await DB.deleteMeta("bgjob:" + bg.id);
+      JOBS.delete(meta.bookId);
+      await event.updateUI({ title: `Saved offline: ${(meta.book && meta.book.title) || meta.bookId}` }).catch(() => {});
+      await broadcast({ type: "offline-done", bookId: meta.bookId, jobs: publicJobs() });
+    } catch (err) {
+      await DB.deleteMeta("bgjob:" + bg.id).catch(() => {});
+      JOBS.delete(meta.bookId);
+      await event.updateUI({ title: `Download failed: ${(meta.book && meta.book.title) || meta.bookId}` }).catch(() => {});
+      await broadcast({ type: "offline-error", bookId: meta.bookId, error: (err && err.message) || String(err), jobs: publicJobs() });
+    }
+  })());
+});
+
+self.addEventListener("backgroundfetchfail", (event) => {
+  const bg = event.registration;
+  event.waitUntil((async () => {
+    const meta = await DB.getMeta("bgjob:" + bg.id);
+    if (!meta) return;
+    await saveBgRecords(bg, meta, false).catch(() => {});
+    await DB.deleteMeta("bgjob:" + bg.id).catch(() => {});
+    JOBS.delete(meta.bookId);
+    await event.updateUI({ title: `Download paused: ${(meta.book && meta.book.title) || meta.bookId}` }).catch(() => {});
+    await broadcast({
+      type: "offline-error",
+      bookId: meta.bookId,
+      error: "Background download interrupted \u2014 tap Resume offline to continue.",
+      jobs: publicJobs(),
+    });
+  })());
+});
+
+self.addEventListener("backgroundfetchabort", (event) => {
+  const bg = event.registration;
+  event.waitUntil((async () => {
+    const meta = await DB.getMeta("bgjob:" + bg.id);
+    if (!meta) return;
+    await saveBgRecords(bg, meta, false).catch(() => {});
+    await DB.deleteMeta("bgjob:" + bg.id).catch(() => {});
+    JOBS.delete(meta.bookId);
+    await broadcastJobs();
+  })());
+});
+
+self.addEventListener("backgroundfetchclick", (event) => {
+  const bg = event.registration;
+  event.waitUntil((async () => {
+    const meta = await DB.getMeta("bgjob:" + bg.id);
+    const target = meta && meta.bookId ? `/books/${meta.bookId}` : "/books";
+    const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    if (clients.length) {
+      await clients[0].focus();
+      return;
+    }
+    await self.clients.openWindow(target);
+  })());
+});

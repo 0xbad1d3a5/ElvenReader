@@ -1142,7 +1142,7 @@ async def index(request: web.Request) -> web.Response:
     raise web.HTTPFound("/books/users")
 
 
-_VIEWER_HASH_CACHE: tuple[tuple[int, int], str] | None = None
+_VIEWER_HASH_CACHE: tuple[tuple[int, int, int, int], str] | None = None
 
 
 def viewer_version() -> str:
@@ -1152,14 +1152,18 @@ def viewer_version() -> str:
 
 
 def viewer_asset_hash() -> str:
-    """Short content hash of viewer.html so the Service Worker cache name busts on every update."""
+    """Short content hash of viewer.html + sw.js so the Service Worker cache name busts on every update."""
     global _VIEWER_HASH_CACHE
-    path = Path(__file__).parent / "web" / "viewer.html"
-    st = path.stat()
-    stamp = (st.st_mtime_ns, st.st_size)
+    web_dir = Path(__file__).parent / "web"
+    vp, sp = web_dir / "viewer.html", web_dir / "sw.js"
+    vs, ss = vp.stat(), sp.stat()
+    stamp = (vs.st_mtime_ns, vs.st_size, ss.st_mtime_ns, ss.st_size)
     if _VIEWER_HASH_CACHE is not None and _VIEWER_HASH_CACHE[0] == stamp:
         return _VIEWER_HASH_CACHE[1]
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()[:12]
+    h = hashlib.sha256()
+    h.update(vp.read_bytes())
+    h.update(sp.read_bytes())
+    digest = h.hexdigest()[:12]
     _VIEWER_HASH_CACHE = (stamp, digest)
     return digest
 
@@ -1178,63 +1182,6 @@ _PWA_ICON_SVG = (
     '<rect x="0" y="26.5" width="44" height="2.4" rx="1.2"/>'
     '</g></svg>'
 )
-
-_SW_TEMPLATE = """const CACHE = "elvenreader-shell-__HASH__";
-const SHELL_URLS = ["/books", "/manifest.webmanifest", "/icon.svg"];
-
-self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches.open(CACHE).then((c) => c.addAll(SHELL_URLS)).then(() => self.skipWaiting())
-  );
-});
-
-self.addEventListener("activate", (event) => {
-  event.waitUntil(
-    caches.keys()
-      .then((keys) => Promise.all(
-        keys.filter((k) => k.startsWith("elvenreader-shell-") && k !== CACHE).map((k) => caches.delete(k))
-      ))
-      .then(() => self.clients.claim())
-  );
-});
-
-self.addEventListener("fetch", (event) => {
-  const req = event.request;
-  if (req.method !== "GET") return;
-  const url = new URL(req.url);
-  if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith("/api/") || url.pathname === "/sw.js") return;
-
-  if (req.mode === "navigate" || url.pathname === "/books" || url.pathname.startsWith("/books/")) {
-    event.respondWith(
-      fetch(req)
-        .then((res) => {
-          if (res && res.ok) {
-            const copy = res.clone();
-            caches.open(CACHE).then((c) => c.put("/books", copy)).catch(() => {});
-          }
-          return res;
-        })
-        .catch(() => caches.open(CACHE).then((c) => c.match("/books")).then((r) => r || Response.error()))
-    );
-    return;
-  }
-
-  if (url.pathname === "/manifest.webmanifest" || url.pathname === "/icon.svg") {
-    event.respondWith(
-      caches.open(CACHE).then((c) =>
-        c.match(url.pathname).then((cached) => {
-          const fresh = fetch(req).then((res) => {
-            if (res && res.ok) c.put(url.pathname, res.clone());
-            return res;
-          }).catch(() => cached);
-          return cached || fresh;
-        })
-      )
-    );
-  }
-});
-"""
 
 
 async def pwa_manifest(request: web.Request) -> web.Response:
@@ -1264,7 +1211,8 @@ async def pwa_icon(request: web.Request) -> web.Response:
 
 
 async def service_worker(request: web.Request) -> web.Response:
-    js = _SW_TEMPLATE.replace("__HASH__", viewer_asset_hash())
+    path = Path(__file__).parent / "web" / "sw.js"
+    js = path.read_text(encoding="utf-8").replace("__HASH__", viewer_asset_hash())
     return web.Response(
         text=js,
         content_type="application/javascript",

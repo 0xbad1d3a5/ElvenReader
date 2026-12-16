@@ -606,6 +606,15 @@ function tokenScreen(message) {
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});
 }
+async function activeServiceWorker() {
+  if (!("serviceWorker" in navigator)) return null;
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    return (reg && reg.active) || navigator.serviceWorker.controller || null;
+  } catch (_) {
+    return null;
+  }
+}
 
 const OFFLINE_SCHEMA_VERSION = 1;
 const SUPPORTED_BOOK_FORMAT_VERSION = 1;
@@ -909,6 +918,53 @@ function notifyOffline(bookId) {
   for (const fn of [...OFFLINE_LISTENERS]) { try { fn(bookId); } catch (_) {} }
 }
 
+function syncSwJobs(jobs) {
+  if (!Array.isArray(jobs)) return;
+  const touched = new Set();
+  const nextIds = new Set(jobs.map(j => j.bookId));
+  for (const [bid, cur] of [...OFFLINE_JOBS.entries()]) {
+    if (cur.viaSw && !nextIds.has(bid)) {
+      OFFLINE_JOBS.delete(bid);
+      touched.add(bid);
+    }
+  }
+  for (const j of jobs) {
+    OFFLINE_JOBS.set(j.bookId, { ...j, viaSw: true });
+    touched.add(j.bookId);
+  }
+  for (const bid of touched) notifyOffline(bid);
+}
+
+function requestSwStatus() {
+  activeServiceWorker().then(sw => {
+    if (sw) sw.postMessage({ type: "offline-status" });
+  }).catch(() => {});
+}
+
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.addEventListener("message", (event) => {
+    const msg = event.data || {};
+    if (msg.type === "offline-progress") {
+      syncSwJobs(msg.jobs);
+    } else if (msg.type === "offline-done" || msg.type === "offline-removed") {
+      if (msg.jobs) syncSwJobs(msg.jobs);
+      else OFFLINE_JOBS.delete(msg.bookId);
+      notifyOffline(msg.bookId);
+    } else if (msg.type === "offline-error") {
+      if (msg.jobs) syncSwJobs(msg.jobs);
+      else OFFLINE_JOBS.delete(msg.bookId);
+      notifyOffline(msg.bookId);
+      if (document.visibilityState === "visible" && msg.error) {
+        alert("Offline download failed: " + msg.error);
+      }
+    }
+  });
+  requestSwStatus();
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") requestSwStatus();
+  });
+}
+
 function parseClipFrames(buffer) {
   const view = new DataView(buffer);
   const dec = new TextDecoder();
@@ -947,13 +1003,28 @@ async function fetchBlob(path, signal) {
 
 async function downloadOfflineBook(bookId, mode, summaryHint = null) {
   if (OFFLINE_JOBS.has(bookId)) return;
+  const audioFormat = mode === "narrator" ? (TTS_FORMAT === "mp3" ? "mp3" : "opus") : "";
+  const sw = await activeServiceWorker();
+  if (sw) {
+    OFFLINE_JOBS.set(bookId, { bookId, mode, done: 0, total: 1, pct: 0, label: "Starting\u2026", viaSw: true });
+    notifyOffline(bookId);
+    sw.postMessage({
+      type: "offline-start",
+      bookId,
+      mode,
+      token: TOKEN,
+      userId: ME.id,
+      audioFormat,
+      summary: summaryHint,
+    });
+    return;
+  }
   const ctrl = new AbortController();
-  const job = { bookId, mode, done: 0, total: 1, pct: 0, label: "Checking manifest\u2026", ctrl, error: null };
+  const job = { bookId, mode, done: 0, total: 1, pct: 0, label: "Checking manifest\u2026", ctrl, viaSw: false, error: null };
   OFFLINE_JOBS.set(bookId, job);
   notifyOffline(bookId);
   try {
     const existing = await OFFLINE.getBook(bookId);
-    const audioFormat = mode === "narrator" ? (TTS_FORMAT === "mp3" ? "mp3" : "opus") : "";
     let manifest, book, script;
     for (let pass = 0; pass < 2; pass++) {
       job.label = pass === 0 ? "Fetching book\u2026" : "Syncing new clips\u2026";
@@ -1110,9 +1181,27 @@ async function downloadOfflineBook(bookId, mode, summaryHint = null) {
   }
 }
 
-async function removeOfflineBook(bookId) {
+async function cancelOfflineBook(bookId) {
   const job = OFFLINE_JOBS.get(bookId);
-  if (job) job.ctrl.abort();
+  if (job && job.viaSw) {
+    const sw = await activeServiceWorker();
+    if (sw) sw.postMessage({ type: "offline-cancel", bookId });
+    OFFLINE_JOBS.delete(bookId);
+    notifyOffline(bookId);
+    return;
+  }
+  if (job && job.ctrl) job.ctrl.abort();
+}
+
+async function removeOfflineBook(bookId) {
+  const sw = await activeServiceWorker();
+  if (sw) {
+    sw.postMessage({ type: "offline-remove", bookId });
+    OFFLINE_JOBS.delete(bookId);
+    notifyOffline(bookId);
+    return;
+  }
+  await cancelOfflineBook(bookId);
   await OFFLINE.deleteBook(bookId);
   notifyOffline(bookId);
 }
@@ -1124,9 +1213,9 @@ async function openOfflineMenu(anchor, bookSummary, remoteRev = null) {
   if (job) {
     popMenu(anchor, [
       { label: `Downloading (${job.mode === "narrator" ? "Narrator voiced" : "Text only"}) \u00b7 ${job.pct}%` },
-      { label: job.label },
+      { label: job.background ? `${job.label} (continues in background)` : job.label },
       "-",
-      { text: "Cancel download", run: () => job.ctrl.abort() },
+      { text: "Cancel download", run: () => cancelOfflineBook(bookId) },
     ]);
     return;
   }
