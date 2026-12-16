@@ -45,6 +45,8 @@ class Voice:
     clone: str = ""
     # Structured acoustic traits used to design this voice (voice_spec.py); None for legacy/uploaded voices.
     voice_spec: dict | None = None
+    # Keep even if source == "character" and no book references it (e.g. external caller voice).
+    protected: bool = False
     # Set by the store, not persisted.
     wav_path: Path | None = field(default=None, compare=False)
 
@@ -53,6 +55,8 @@ class Voice:
         d.pop("wav_path", None)
         if d.get("voice_spec") is None:
             d.pop("voice_spec", None)
+        if not d.get("protected"):
+            d.pop("protected", None)
         return d
 
     @property
@@ -195,6 +199,7 @@ class VoiceStore:
         voice_id: str | None = None,
         recorded: bool | None = None,
         voice_spec: dict | None = None,
+        protected: bool = False,
     ) -> Voice:
         voice_id = voice_id or secrets.token_hex(4)
         if not _ID_RE.match(voice_id):
@@ -218,6 +223,7 @@ class VoiceStore:
             audio_sha=_sha_file(dest),
             recorded=source == "upload" if recorded is None else recorded,  # a voice made from your own clip
             voice_spec=voice_spec,
+            protected=protected,
         )
         voice.wav_path = dest
         self._save(voice)

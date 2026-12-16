@@ -3595,7 +3595,7 @@ def delete_unused_voices(app: web.Application) -> list[str]:
             keep |= {e.get("voice") for e in data.get("characters", {}).values()}
     voices, deleted = app[VOICES_KEY], []
     for v in voices.list():
-        if v.source == "character" and not is_pool(v.id) and v.id not in keep and voices.delete(v.id):
+        if v.source == "character" and not v.protected and not is_pool(v.id) and v.id not in keep and voices.delete(v.id):
             deleted.append(v.id)
     if deleted:
         logger.info("deleted %d voices nothing uses any more: %s", len(deleted), ", ".join(deleted))

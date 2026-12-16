@@ -1212,6 +1212,7 @@ def test_unused_character_voices_are_deleted(tmp_path):
     for vid, source in (("used", "character"), ("orphan", "character"), ("past", "character"), ("mine", "upload"),
                         ("pool-m-adult", "character")):
         voices.add(vid, wav, "hi", source=source, voice_id=vid)
+    voices.add("external", wav, "hi", source="character", voice_id="external", protected=True)
     voices.update("orphan", description="edited")  # its earlier versions go with it
     (tmp_path / "books" / "b1").mkdir(parents=True)
     (tmp_path / "books" / "b1" / "book.json").write_text("{}")
@@ -1220,7 +1221,7 @@ def test_unused_character_voices_are_deleted(tmp_path):
     reports.record(app, "b1", "voice", character="tom", before={"voice": "past"}, after={"voice": "used"})
     assert dz.delete_unused_voices(app) == ["orphan"]
     assert voices.get("orphan") is None and not (tmp_path / "voices" / ".history" / "orphan").exists()
-    assert all(voices.get(v) for v in ("used", "past", "mine", "pool-m-adult"))
+    assert all(voices.get(v) for v in ("used", "past", "mine", "pool-m-adult", "external"))
     assert dz.delete_unused_voices(app) == []
 
 
