@@ -252,6 +252,7 @@
   .book .info { padding:10px; } .book .title { font-weight:600; }
   .book .offrow { margin-top:6px; display:flex; flex-direction:column; gap:4px; }
   .book .offbtn { display:inline-flex; align-items:center; gap:4px; align-self:flex-start; font-size:11.5px; line-height:1.25; padding:2px 7px; border-radius:999px; max-width:100%; }
+  .book .offbtn svg { flex:none; display:block; }
   .book .offbtn > span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .book .offbtn.saved { border-color:#3cb44b66; color:#2b8a3e; }
   .book .offbtn.stale { border-color:#f5823188; color:#d9480f; }
@@ -2369,10 +2370,11 @@ const MOON_ICON = '<path fill="currentColor" d="M20.4 14.9A8.6 8.6 0 0 1 9.1 3.6
 const GEAR_ICON = '<path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" ' +
   'd="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/>' +
   '<circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.9"/>';
-// A download tray arrow, for offline downloads.
-const DOWNLOAD_ICON = '<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ' +
-  'd="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>';
-const CHECK_CIRCLE_ICON = '<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ' +
+// A bold download tray arrow, for offline downloads.
+const DOWNLOAD_ICON = '<path fill="currentColor" d="M10.2 3h3.6v7.4h3.5L12 16.4l-5.3-6h3.5z"/>' +
+  '<path fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" ' +
+  'd="M4.2 16.5v2.3a1.7 1.7 0 0 0 1.7 1.7h12.2a1.7 1.7 0 0 0 1.7-1.7v-2.3"/>';
+const CHECK_CIRCLE_ICON = '<path fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" ' +
   'd="M20 12a8 8 0 1 1-2.34-5.66M9 12.2l2.1 2.1L16.5 9"/>';
 
 /* The full-screen icons, in the text's colour: four corners pointing out (enter) or turned inside out (leave). */
@@ -2507,8 +2509,9 @@ async function libraryView() {
             h("span", {}, `${job.pct}%`))));
       return;
     }
-    let label = "\u2B07 Offline", cls = "offbtn", title = "Download for offline reading (Text only or Narrator voiced)";
+    let label = "Offline", cls = "offbtn", title = "Download for offline reading (Text only or Narrator voiced)", showDlIcon = true;
     if (rec) {
+      showDlIcon = false;
       const m = rec.mode === "narrator" ? "Narrator" : "Text";
       if (st === "incompatible") {
         label = "\u26A0 Update req."; cls = "offbtn stale"; title = "Book format changed \u2014 update offline copy";
@@ -2524,10 +2527,17 @@ async function libraryView() {
       slot.replaceChildren(h("span", { class: "small muted" }, "Not saved offline"));
       return;
     }
-    slot.replaceChildren(h("button", {
+    const btn = h("button", {
       type: "button", class: cls, title,
       onclick: (e) => { e.preventDefault(); e.stopPropagation(); openOfflineMenu(e.currentTarget, b); },
-    }, h("span", {}, label)));
+    });
+    if (showDlIcon) {
+      const ico = h("span", { "aria-hidden": "true", style: { display: "inline-flex", alignItems: "center" } });
+      svgIcon(ico, DOWNLOAD_ICON, 13);
+      btn.append(ico);
+    }
+    btn.append(h("span", {}, label));
+    slot.replaceChildren(btn);
   }
 
   async function refreshOfflineSlots(changedBookId) {
