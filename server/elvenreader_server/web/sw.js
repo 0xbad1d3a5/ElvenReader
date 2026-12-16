@@ -280,12 +280,23 @@ async function swFetch(path, token, opts = {}) {
   return r;
 }
 
+async function computeBookBytes(bookId, book, script) {
+  const [assets, clips] = await Promise.all([DB.listAssets(bookId), DB.listClips(bookId)]);
+  let bytes = new Blob([JSON.stringify(book || {}), JSON.stringify(script || {})]).size;
+  for (const a of assets.values()) bytes += a.size;
+  for (const c of clips.values()) bytes += c.size;
+  return { bytes, clipCount: clips.size };
+}
+
+async function refreshStoredBytes(bookId) {
+  const rec = await DB.getBook(bookId);
+  if (!rec) return;
+  const { bytes, clipCount } = await computeBookBytes(bookId, rec.book, rec.script);
+  await DB.putBook({ ...rec, bytes, voiced_base: clipCount });
+}
+
 async function commitCompletedBook({ bookId, userId, mode, audioFormat, manifest, book, script, summary, existing }) {
-  const finalAssets = await DB.listAssets(bookId);
-  const finalClips = mode === "narrator" ? await DB.listClips(bookId) : new Map();
-  let bytes = new Blob([JSON.stringify(book), JSON.stringify(script)]).size;
-  for (const a of finalAssets.values()) bytes += a.size;
-  for (const c of finalClips.values()) bytes += c.size;
+  const { bytes, clipCount } = await computeBookBytes(bookId, book, script);
   await DB.putBook({
     id: bookId,
     user_id: userId,
@@ -297,7 +308,7 @@ async function commitCompletedBook({ bookId, userId, mode, audioFormat, manifest
     audio_hash: manifest.audio_hash || "",
     base_narrator_voice: manifest.base_narrator_voice || "",
     segments: manifest.segments || 0,
-    voiced_base: finalClips.size,
+    voiced_base: mode === "narrator" ? clipCount : 0,
     audio_format: audioFormat,
     complete: true,
     book,
@@ -385,6 +396,7 @@ async function startDownload({ bookId, mode, token, userId, audioFormat, summary
           .then((r) => r.json())
           .then((v) => userId && DB.putMeta("voices:" + userId, v))
           .catch(() => {});
+        const { bytes: initBytes } = await computeBookBytes(bookId, book, script);
         await DB.putBook({
           ...(existing || {}),
           id: bookId,
@@ -398,6 +410,7 @@ async function startDownload({ bookId, mode, token, userId, audioFormat, summary
           base_narrator_voice: manifest.base_narrator_voice || "",
           audio_format: fmt,
           complete: false,
+          bytes: initBytes,
           book,
           script,
           summary: summary || (existing && existing.summary) || { id: bookId, title: book.title, author: book.author },
@@ -449,57 +462,7 @@ async function startDownload({ bookId, mode, token, userId, audioFormat, summary
           .map(([sid]) => sid);
       }
 
-      // 3. On Android Chrome/Edge (Background Fetch API), hand narrator audio downloads to the OS
-      //    so they survive switching apps, locking the screen, or closing the browser.
-      if (
-        pass === 0
-        && mode === "narrator"
-        && toFetchClips.length > 0
-        && self.registration
-        && self.registration.backgroundFetch
-      ) {
-        const bgId = `elven-${bookId}-${Date.now()}`;
-        const requests = [];
-        const assetUrls = {};
-        let downloadTotal = 0;
-
-        for (const [k, w] of fetchAssets) {
-          const fullUrl = new URL(w.url, self.location.origin).href;
-          assetUrls[fullUrl] = { key: k, hash: w.hash };
-          downloadTotal += w.size || 0;
-          requests.push(new Request(fullUrl, { headers: { Authorization: "Bearer " + token } }));
-        }
-        for (let i = 0; i < toFetchClips.length; i += OFFLINE_CLIP_BATCH) {
-          const batch = toFetchClips.slice(i, i + OFFLINE_CLIP_BATCH);
-          for (const sid of batch) downloadTotal += (manifestClips[sid] && manifestClips[sid][1]) || 0;
-          const clipUrl = new URL(
-            `/api/books/${bookId}/offline-clips?format=${encodeURIComponent(fmt)}&segments=${encodeURIComponent(batch.join(","))}`,
-            self.location.origin
-          ).href;
-          requests.push(new Request(clipUrl, { headers: { Authorization: "Bearer " + token } }));
-        }
-
-        try {
-          await DB.putMeta("bgjob:" + bgId, {
-            bgId, bookId, mode, userId, audioFormat: fmt, summary, manifest, book, script, assetUrls,
-          });
-          const bg = await self.registration.backgroundFetch.fetch(bgId, requests, {
-            title: `Downloading ${book.title || bookId}`,
-            icons: [{ src: "/icon.svg", sizes: "64x64", type: "image/svg+xml" }],
-            downloadTotal,
-          });
-          job.bgId = bgId;
-          job.ctrl = null;
-          attachBgProgress(bg, job);
-          handedToBgFetch = true;
-          return;
-        } catch (_) {
-          // Background Fetch unavailable/denied on this browser: clean up and continue in-SW.
-          await DB.deleteMeta("bgjob:" + bgId).catch(() => {});
-        }
-      }
-
-      // 4. In-Service-Worker download loop (survives in-app page navigation on every browser)
+      // 3. In-Service-Worker download loop (survives in-app page navigation on every browser)
       job.total = Math.max(1, fetchAssets.length + toFetchClips.length);
       job.done = 0;
       job.pct = 0;
@@ -562,6 +525,7 @@ async function startDownload({ bookId, mode, token, userId, audioFormat, summary
     await broadcast({ type: "offline-done", bookId, jobs: publicJobs() });
   } catch (err) {
     JOBS.delete(bookId);
+    await refreshStoredBytes(bookId).catch(() => {});
     if (err && err.name === "AbortError") {
       await broadcastJobs();
     } else {
@@ -599,7 +563,7 @@ async function cancelDownload(bookId) {
 
 self.addEventListener("message", (event) => {
   const msg = event.data || {};
-  if (msg.type === "offline-status") {
+  if (msg.type === "offline-status" || msg.type === "offline-bg-attached") {
     event.waitUntil(reconcileBgJobs().then(broadcastJobs));
   } else if (msg.type === "offline-start") {
     event.waitUntil(startDownload(msg));
@@ -687,6 +651,7 @@ self.addEventListener("backgroundfetchfail", (event) => {
     const meta = await DB.getMeta("bgjob:" + bg.id);
     if (!meta) return;
     await saveBgRecords(bg, meta, false).catch(() => {});
+    await refreshStoredBytes(meta.bookId).catch(() => {});
     await DB.deleteMeta("bgjob:" + bg.id).catch(() => {});
     JOBS.delete(meta.bookId);
     await event.updateUI({ title: `Download paused: ${(meta.book && meta.book.title) || meta.bookId}` }).catch(() => {});
@@ -705,6 +670,7 @@ self.addEventListener("backgroundfetchabort", (event) => {
     const meta = await DB.getMeta("bgjob:" + bg.id);
     if (!meta) return;
     await saveBgRecords(bg, meta, false).catch(() => {});
+    await refreshStoredBytes(meta.bookId).catch(() => {});
     await DB.deleteMeta("bgjob:" + bg.id).catch(() => {});
     JOBS.delete(meta.bookId);
     await broadcastJobs();
