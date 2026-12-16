@@ -8,8 +8,6 @@
 <meta name="apple-mobile-web-app-title" content="ElvenReader">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
-<!-- Only this site's own code may run or be contacted. In particular, scripts a proxy adds (Cloudflare's Web Analytics beacon)
-     are blocked, so nothing else on the page can see a link's #token or report what's read. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'">
 <meta name="referrer" content="no-referrer">
 <title>ElvenReader books</title>
@@ -531,20 +529,19 @@
 <dialog id="cdlg" class="drawer"></dialog>
 <script>
 "use strict";
-const EMBEDDED_TOKEN = __TOKEN__;  // only filled in for requests from the PC itself
+const EMBEDDED_TOKEN = __TOKEN__;
 const TOKEN_KEY = "elvenreader-token";
 const TOKEN = (() => {
   const m = location.hash.match(/(?:^#|&)token=([^&]+)/);
   if (m) {
     const t = decodeURIComponent(m[1]);
     localStorage.setItem(TOKEN_KEY, t);
-    history.replaceState(null, "", location.pathname + location.search);  // keep it out of the address bar
+    history.replaceState(null, "", location.pathname + location.search);
     return t;
   }
   return EMBEDDED_TOKEN || localStorage.getItem(TOKEN_KEY) || "";
 })();
 const VIEWER_VERSION = __VERSION__;
-/* Who this device's token belongs to (/api/me): each user has their own link, so a device stays with its user. */
 let ME = { id: "", name: "", owner: false };
 /* A short note to the server's log (what a device saw; script errors), for bugs that only happen on a device. */
 function report(kind, data = {}) {
@@ -574,7 +571,6 @@ const h = (tag, attrs = {}, ...kids) => {
 };
 const nonNull = (xs) => xs.filter(x => x != null);
 
-/* Forget this device's link, back to the token screen: another user's link (or token) then switches users. */
 async function signOut() {
   try { await OFFLINE.clearMeta(); } catch (_) {}
   localStorage.removeItem(TOKEN_KEY);
@@ -585,7 +581,7 @@ async function signOut() {
 function tokenScreen(message) {
   if (tokenScreen.shown) return;
   tokenScreen.shown = true;
-  const input = h("input", { type: "password", placeholder: "Token", autocomplete: "off", style: { width: "16em" } });
+  const input = h("input", { type: "password", placeholder: "Access code", autocomplete: "off", style: { width: "16em" } });
   const save = (e) => {
     e.preventDefault();
     const t = input.value.trim();
@@ -593,12 +589,10 @@ function tokenScreen(message) {
     localStorage.setItem(TOKEN_KEY, t);
     location.reload();
   };
-  $("#app").replaceChildren(h("form", { onsubmit: save, style: { maxWidth: "32em", margin: "3em auto" } },
-    h("h2", {}, "Enter the server token"),
-    h("p", {}, message),
-    h("div", { style: { display: "flex", gap: "8px" } }, input, h("button", { class: "primary" }, "Open")),
-    h("p", { class: "muted small" }, "Each user has their own link and QR code, on the Users page on the PC " +
-      "(http://127.0.0.1:3950/). Open your link or scan its QR code; this browser then remembers it.")));
+  $("#app").replaceChildren(h("form", { onsubmit: save, style: { maxWidth: "32em", margin: "3em auto", padding: "0 16px" } },
+    h("h2", {}, "Sign in"),
+    message ? h("p", {}, message) : null,
+    h("div", { style: { display: "flex", gap: "8px" } }, input, h("button", { class: "primary" }, "Open"))));
   input.focus();
 }
 
@@ -1028,7 +1022,7 @@ async function fetchBlob(path, signal) {
     setOnline(false);
     const e = new Error("Offline"); e.offline = true; throw e;
   }
-  if (r.status === 401) { tokenScreen("The token was not accepted. Enter the current one."); throw new Error("Wrong token"); }
+  if (r.status === 401) { tokenScreen("Invalid access code."); throw new Error("Unauthorized"); }
   if (r.status === 502 || r.status === 503 || r.status === 504) { setOnline(false); const e = new Error("Server unreachable"); e.offline = true; throw e; }
   setOnline(true);
   if (!r.ok) return null;
@@ -1472,7 +1466,7 @@ async function api(method, path, body, signal) {
     e.offline = true;
     throw e;
   }
-  if (r.status === 401) { setOnline(true); tokenScreen("The token was not accepted. Enter the current one."); throw new Error("Wrong token"); }
+  if (r.status === 401) { setOnline(true); tokenScreen("Invalid access code."); throw new Error("Unauthorized"); }
   if (r.status === 502 || r.status === 503 || r.status === 504) {
     setOnline(false);
     const e = new Error("Server unreachable (HTTP " + r.status + ")");
@@ -1495,7 +1489,7 @@ async function authBlobUrl(path, cache = "no-cache") {
     setOnline(false);
     return null;
   }
-  if (r.status === 401) tokenScreen("The token was not accepted. Enter the current one.");
+  if (r.status === 401) tokenScreen("Invalid access code.");
   if (r.status === 502 || r.status === 503 || r.status === 504) { setOnline(false); return null; }
   setOnline(true);
   if (!r.ok) return null;
@@ -1810,8 +1804,7 @@ async function loadMe() {
     ME = cached;
   }
 }
-if (!TOKEN) tokenScreen(sessionStorage.getItem("signedOut")
-  ? "Signed out. Open another user's link, or enter their token." : "This browser doesn't have its link yet.");
+if (!TOKEN) tokenScreen(sessionStorage.getItem("signedOut") ? "Signed out." : "");
 else loadMe().then(openRoute).catch(e => tokenScreen.shown || $("#app").replaceChildren(h("p", { style: { padding: "20px" } }, "Error: " + e.message)));
 if (TOKEN) { pollGpu(true); beat(); }  // opening a page is using the site
 

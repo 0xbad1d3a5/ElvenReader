@@ -99,7 +99,7 @@ async def auth_middleware(request: web.Request, handler):
     supplied = header[7:].strip() if header.lower().startswith("bearer ") else ""
     user = for_token(request.app, supplied)  # each user has a token of their own (profiles.py)
     if user is None:
-        return _json_error(401, "Missing or invalid token")
+        return _json_error(401, "Unauthorized")
     request[USER_KEY] = user
     from .permissions import check
 
