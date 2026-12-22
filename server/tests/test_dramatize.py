@@ -332,7 +332,7 @@ async def test_viewer_is_served_on_the_lan_without_the_token(drama_client):
     assert (await auth_middleware(req("/api/books"), handler)).status == 401
     assert (await auth_middleware(req("/api/books", {"Authorization": "Bearer wrong"}), handler)).status == 401
     assert (await auth_middleware(req("/api/books", {"Authorization": "Bearer testtoken"}), handler)).status == 200
-    # the pairing page with the token stays on the PC: other devices land on the library
+    # the links page with the token stays on the PC: other devices land on the library
     with pytest.raises(web.HTTPFound) as moved:
         await auth_middleware(req("/"), handler)
     assert moved.value.location == "/books"

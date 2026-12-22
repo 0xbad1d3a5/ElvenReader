@@ -46,8 +46,8 @@ class ServerConfig:
     default_engine: str = DEFAULT_ENGINE
     # Voice used when a request has not picked one. Empty = first voice in the store.
     default_voice: str = ""
-    # Extra URLs to put in pairing codes, e.g. this PC's address on your own VPN
-    # ("http://10.8.0.2:3950"). They get links and QR codes on the server's page too.
+    # Extra URLs for the links and QR codes on the Users page, e.g. this PC's address on your own VPN
+    # ("http://10.8.0.2:3950").
     extra_urls: list = field(default_factory=list)
     # Whether a browser on this computer itself (loopback, not through a reverse proxy) opens as the admin without a
     # token, sees the links page and may add books by path. Turn it off where loopback also carries a tunnel or

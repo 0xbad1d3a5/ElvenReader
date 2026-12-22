@@ -3,7 +3,7 @@
 A commit writes the new entries after the end of the file, then a fresh central directory listing only the live
 entries, a zip64 end record and the end record. The bytes before never change: a replaced or deleted entry, and
 the previous central directory, stay behind as dead bytes that no directory points at. Any zip reader that uses
-the central directory (Python's zipfile, libzip, zip.js, Android's ZipFile) sees exactly the live entries;
+the central directory (Python's zipfile, libzip, zip.js, Java's ZipFile) sees exactly the live entries;
 readers that walk the file front to back (Java's ZipInputStream) are not supported.
 
 The end record's comment is JSON: {"generation": n, "dead": bytes, ...}. Compacting copies the live entries

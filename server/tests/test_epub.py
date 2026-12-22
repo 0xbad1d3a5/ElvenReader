@@ -1,5 +1,4 @@
-"""The EPUB parser (a port of the former Android app's EpubParser/BookPayload; same chapters, paragraphs,
-quotation IDs and pictures, so existing analyses stay valid)."""
+"""The EPUB parser: chapters, paragraphs, quotation IDs and pictures (stable, so existing analyses stay valid)."""
 import io
 import zipfile
 from pathlib import Path

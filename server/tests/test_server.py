@@ -154,9 +154,8 @@ async def test_api_requires_token(client, headers):
     assert (await client.post("/api/tts", json={"text": "hi"}, headers=headers)).status == 401
 
 
-async def test_index_on_loopback_and_no_phone_pairing(client):
+async def test_index_on_loopback(client):
     assert (await client.get("/")).status == 200
-    assert (await client.get("/pair")).status in (401, 404)  # the phone app's pairing page is gone
 
 
 async def test_a_request_through_a_reverse_proxy_is_not_treated_as_this_pc(client):

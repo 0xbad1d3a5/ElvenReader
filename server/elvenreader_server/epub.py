@@ -1,7 +1,6 @@
 """EPUB parsing: chapters, paragraphs, quotations and pictures, with the IDs the reader has always used.
 
-A port of the former Android app's EpubParser (jsoup) and BookPayload, so books keep their IDs and
-analyses: book ID = the first 16 hex digits of the file's SHA-1; quotation ID = "c{chapter}p{paragraph}q{start}".
+These must not change, or books lose their analyses: book ID = the first 16 hex digits of the file's SHA-1; quotation ID = "c{chapter}p{paragraph}q{start}".
 Chapters follow the book's table of contents (spine files the contents don't point to continue the chapter
 before them); pictures are attached to the paragraph they precede, so they never shift the text.
 """
@@ -20,7 +19,6 @@ from pathlib import Path
 
 from .dramatize import quote_regions
 
-PARSER_VERSION = 3  # the app's EpubParser.VERSION this matches
 
 BLOCKS = {"p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote", "pre", "dt", "dd", "section", "article",
           "header", "footer", "aside", "figure", "figcaption", "table", "tr", "td", "th", "ul", "ol", "dl", "hr", "body",
@@ -115,7 +113,7 @@ def _body(root: Node) -> Node | None:
     return next(root.select("body"), None)
 
 
-# ----------------------------------------------------------------- text extraction (EpubParser.Walker)
+# ----------------------------------------------------------------- text extraction
 
 
 def clean(raw: str) -> str:
@@ -493,7 +491,7 @@ def _find_cover(opf: ET.Element, manifest: dict[str, tuple[str, str, str]]) -> s
 
 
 def _payload(title: str, author: str, language: str | None, chapters: list[dict], cover: bytes | None) -> dict:
-    """BookPayload.build: paragraphs, quotations with their IDs, pictures."""
+    """Paragraphs, quotations with their IDs, pictures."""
     out = []
     for ci, ch in enumerate(chapters):
         paragraphs, quotes, images, breaks, silent = [], [], {}, [], {}

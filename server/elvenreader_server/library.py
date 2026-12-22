@@ -1,7 +1,7 @@
 """Adding books to the library: an EPUB uploaded from the browser or, from this PC only (process_book.py), a
 file path.
 
-The server parses the EPUB (epub.py, the same IDs the old phone app used), keeps a copy of it, stores the
+The server parses the EPUB (epub.py), keeps a copy of it, stores the
 text, cover and pictures, then analyses the book (speakers, tiers) and creates its cast's voices.
 """
 from __future__ import annotations

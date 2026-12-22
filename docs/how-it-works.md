@@ -524,8 +524,8 @@ Inside, it is a zip that is only ever appended to: new speech is written after t
 batches, with a fresh table of contents, and the bytes before never change, so an interrupted write
 loses only that batch. Replaced and dropped parts stay behind as dead bytes until more than a quarter
 of the file is dead; then it is rewritten without them, which bumps its `generation`. Read it with any
-zip library that uses the central directory (Python's `zipfile`, libzip, zip.js, Android's
-`ZipFile`), not one that reads front to back (Java's `ZipInputStream`). Contents:
+zip library that uses the central directory (Python's `zipfile`, libzip, zip.js, Java's
+`ZipFile`), not one that reads front to back (`ZipInputStream`). Contents:
 
 | Entry | What |
 |---|---|
@@ -548,9 +548,8 @@ entries they don't know.
 ## Reading EPUBs
 
 Book IDs are the first 16 hex digits of the EPUB file's SHA-1, and each quotation's ID is
-`c<chapter>p<paragraph>q<offset>`. The parser (`elvenreader_server/epub.py`) is a port of the retired
-Android app's parser and gives identical chapters, paragraphs, quotation IDs and pictures. Chapters follow
-the book's own table of contents: a chapter that a publisher split into several files (often at every
+`c<chapter>p<paragraph>q<offset>`. They must stay the same when the parser
+(`elvenreader_server/epub.py`) changes, so existing analyses stay valid. Chapters follow the book's own table of contents: a chapter that a publisher split into several files (often at every
 illustration) is joined back into one. Pictures are attached to the paragraph after them, so they never
 shift the text.
 

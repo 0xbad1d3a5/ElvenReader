@@ -70,8 +70,3 @@ cd server
 
 The website has no build step: edit `server\elvenreader_server\web\` and reload. [The pieces](docs/how-it-works.md#the-pieces)
 says what lives where.
-
-### The retired Android app
-
-ElvenReader used to have an Android app. The website replaced it, and it is no longer maintained; git history has it
-(`git show cded61d^:android`). Book and quotation IDs are unchanged, so nothing analysed with it is lost.
