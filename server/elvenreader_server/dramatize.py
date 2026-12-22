@@ -499,7 +499,7 @@ class ScriptStore:
         return self.root / book_id
 
     def save_book(self, book_id: str, payload: dict, added_by: str | None = None) -> None:
-        """Saves an uploaded book. `added_by`: the user adding it, whose library it joins (the book's `users`;
+        """Saves an imported book. `added_by`: the user adding it, whose library it joins (the book's `users`;
         permissions.py); the same book added by someone else is in both libraries."""
         d = self.dir(book_id)
         d.mkdir(parents=True, exist_ok=True)
@@ -3975,23 +3975,6 @@ async def get_book(request: web.Request) -> web.Response:
     return web.json_response(book)
 
 
-async def list_pictures(request: web.Request) -> web.Response:
-    """The book's pictures the server has (`have`) and still needs uploaded (`need`)."""
-    store = request.app[DRAMA_STORE_KEY]
-    try:
-        book = store.book(request.match_info["book"])
-    except ValueError as exc:
-        return web.json_response({"error": str(exc)}, status=400)
-    if book is None:
-        return web.json_response({"error": "book not uploaded"}, status=404)
-    have, need = [], []
-    for path in picture_refs(book):
-        f = store.picture_file(request.match_info["book"], path)
-        if f is not None:
-            (have if f.exists() else need).append(path)
-    return web.json_response({"have": have, "need": need})
-
-
 async def rename_book(request: web.Request) -> web.Response:
     """{"title": "..."} renames a book. Volume order in a series follows the title ("Vol. 19", "Book 3",
     "Part 2 Volume 1"). The book stays in its series, and uploading the file again keeps the new title."""
@@ -4188,46 +4171,6 @@ async def delete_book(request: web.Request) -> web.Response:
     delete_unused_voices(request.app)
     logger.info("%s: deleted", book_id)
     return web.json_response({"deleted": True})
-
-
-async def upload_book(request: web.Request) -> web.Response:
-    from .permissions import can_book, forbidden, is_tester
-    from .profiles import current
-
-    if is_tester(request):
-        return forbidden("Testers can't add books")
-    book_id = request.match_info["book"]
-    try:
-        body = await request.json()
-    except ValueError:
-        return web.json_response({"error": "Body must be JSON"}, status=400)
-    if not isinstance(body.get("chapters"), list):
-        return web.json_response({"error": "chapters missing"}, status=400)
-    store = request.app[DRAMA_STORE_KEY]
-
-    try:
-        old_book = store.book(book_id)
-        if old_book is not None and not can_book(request, book_id):
-            return forbidden("You can only change books you added")
-        store.save_book(book_id, body, added_by=current(request))
-    except ValueError as exc:
-        return web.json_response({"error": str(exc)}, status=400)
-    if old_book is not None:
-        async with store.lock(book_id):
-            s = store.script(book_id)
-            if migrate_ids(old_book, store.book(book_id), s):
-                store.save_script(book_id, s)
-                logger.info("book %s re-split into %d chapters; analysis moved to the new ids",
-                            book_id, len(body["chapters"]))
-    if body.get("reanalyze") or body.get("relabel"):
-        async with store.lock(book_id):
-            s = store.script(book_id)
-            if s.get("status") not in ("queued", "running", "casting"):
-                reset_for_analysis(s, keep_dossier=not body.get("reanalyze"))
-                store.save_script(book_id, s)
-    if body.get("analyze"):
-        await request.app[ANALYZER_KEY].enqueue(book_id)
-    return web.json_response(ScriptStore.public(store.script(book_id)))
 
 
 _QID_RE = re.compile(r"^c(\d+)p(\d+)q(\d+)$")
@@ -4847,9 +4790,7 @@ def setup(app: web.Application) -> None:
     r.add_get("/api/books/{book}", get_book)
     r.add_get("/api/books/{book}/cover", get_cover)
     r.add_get("/api/covers", get_covers)
-    r.add_get("/api/books/{book}/pictures", list_pictures)
     r.add_get("/api/books/{book}/picture", get_picture)
-    r.add_post("/api/books/{book}", upload_book)
     r.add_delete("/api/books/{book}", delete_book)
     r.add_patch("/api/books/{book}", rename_book)
     r.add_get("/api/books/{book}/script", get_script)

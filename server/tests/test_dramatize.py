@@ -26,7 +26,7 @@ def book_payload():
             "chapters": [{"title": "One", "paragraphs": PARAS, "quotes": quotes}]}
 
 
-def test_quote_regions_match_the_app():
+def test_quote_regions():
     text = "\u201cStop!\u201d she said. He said \"no\" twice. \u2018Don\u2019t,\u2019 she begged. It\u2019s 6\" long."
     assert [text[s:e] for s, e in dz.quote_regions(text)] == ["\u201cStop!\u201d", "\"no\"", "\u2018Don\u2019t,\u2019"]
 
@@ -149,6 +149,16 @@ async def drama_client(aiohttp_client, tmp_path, monkeypatch):
     return await aiohttp_client(make_app(cfg, specs=SPECS))
 
 
+async def add_book(client, book_id, *, analyze=True, headers=AUTH, **changes):
+    """Puts a book in the library of `headers`' user under a readable id, stored as an import stores it once the EPUB
+    is parsed (the import itself has its own tests)."""
+    app = client.server.app
+    user = (await (await client.get("/api/me", headers=headers)).json())["id"]
+    app[dz.DRAMA_STORE_KEY].save_book(book_id, {**book_payload(), **changes}, added_by=user)
+    if analyze:
+        await app[dz.ANALYZER_KEY].enqueue(book_id)
+
+
 async def wait_done(client, book="book1"):
     for _ in range(100):
         s = await (await client.get(f"/api/books/{book}/script", headers=AUTH)).json()
@@ -158,11 +168,10 @@ async def wait_done(client, book="book1"):
     raise AssertionError("analysis did not finish")
 
 
-async def test_upload_analyse_correct_and_cast(drama_client):
+async def test_analyse_correct_and_cast(drama_client):
     c = drama_client
     assert (await c.get("/api/books/book1/script", headers=AUTH)).status == 404
-    r = await c.post("/api/books/book1", json={**book_payload(), "analyze": True}, headers=AUTH)
-    assert r.status == 200
+    await add_book(c, "book1")
     s = await wait_done(c)
     assert s["status"] == "done", s
     assert s["lines"]["c0p1q0"] == {"speaker": "alice", "delivery": "angry, shout", "corrected": False}
@@ -240,7 +249,7 @@ async def test_books_can_be_analysed_on_an_inference_server(aiohttp_client, aioh
     cfg = make_cfg(tmp_path, llm_backend="remote", llm_remote_url=str(server.make_url("/v1")),
                    llm_remote_model="qwen-x", llm_remote_owner="reader-1")
     c = await aiohttp_client(make_app(cfg, specs=SPECS))
-    await c.post("/api/books/book1", json={**book_payload(), "analyze": True}, headers=AUTH)
+    await add_book(c, "book1")
     s = await wait_done(c)
     assert s["status"] == "done", s
     assert owners and all(o == "reader-1" for o in owners)
@@ -267,7 +276,7 @@ async def test_a_failed_analysis_is_tried_again_until_it_is_done(aiohttp_client,
 
     monkeypatch.setattr(dz.LocalLlm, "complete", flaky)
     c = await aiohttp_client(make_app(make_cfg(tmp_path), specs=SPECS))
-    await c.post("/api/books/book1", json={**book_payload(), "analyze": True}, headers=AUTH)
+    await add_book(c, "book1")
     for _ in range(100):
         s = await (await c.get("/api/books/book1/script", headers=AUTH)).json()
         assert s["status"] != "error", s
@@ -288,8 +297,7 @@ async def test_book_list_text_cover_and_viewer(drama_client):
     c = drama_client
     assert (await (await c.get("/api/books", headers=AUTH)).json()) == {"books": []}
     jpeg = b"\xff\xd8\xff\xe0fakejpeg"
-    r = await c.post("/api/books/book1", json={**book_payload(), "cover": base64.b64encode(jpeg).decode()}, headers=AUTH)
-    assert r.status == 200
+    await add_book(c, "book1", cover=base64.b64encode(jpeg).decode(), analyze=False)
     books = (await (await c.get("/api/books", headers=AUTH)).json())["books"]
     assert len(books) == 1
     b = books[0]
@@ -343,10 +351,10 @@ async def test_viewer_is_served_on_the_lan_without_the_token(drama_client):
 
 async def test_reanalyze_keeps_corrections(drama_client):
     c = drama_client
-    await c.post("/api/books/book1", json={**book_payload(), "analyze": True}, headers=AUTH)
+    await add_book(c, "book1")
     await wait_done(c)
     await c.patch("/api/books/book1/lines/c0p1q0", json={"speaker": "tom", "delivery": "calm"}, headers=AUTH)
-    await c.post("/api/books/book1", json={**book_payload(), "analyze": True, "reanalyze": True}, headers=AUTH)
+    assert (await c.post("/api/books/book1/analyze", json={"reanalyze": True}, headers=AUTH)).status in (200, 202)
     s = await wait_done(c)
     assert s["status"] == "done"
     assert s["lines"]["c0p1q0"] == {"speaker": "tom", "delivery": "calm", "corrected": True,
@@ -680,7 +688,7 @@ async def test_two_pass_analysis_uses_the_dossier_and_keeps_user_edits(aiohttp_c
 
     monkeypatch.setattr(dz.LocalLlm, "complete", fake)
     c = await aiohttp_client(make_app(make_cfg(tmp_path, llm_dossier_model="reasoner.gguf"), specs=SPECS))
-    await c.post("/api/books/book1", json={**book_payload(), "analyze": True}, headers=AUTH)
+    await add_book(c, "book1")
     s = await wait_done(c)
     assert s["status"] == "done" and prompts["dossier"] == 1
     assert "says 'gosh' a lot" in prompts["label"][0] and "Present in this part of the story: Alice, Tom" in prompts["label"][0]
@@ -716,7 +724,7 @@ async def test_series_memory_carries_cast_and_voices_to_the_next_volume(drama_cl
 
     c = drama_client
     app = c.server.app
-    await c.post("/api/books/vol1", json={**book_payload(), "title": "Tea Saga, Vol. 1", "analyze": True}, headers=AUTH)
+    await add_book(c, "vol1", title="Tea Saga, Vol. 1")
     await wait_done(c, "vol1")
     r = await c.patch("/api/books/vol1/characters/alice", json={"voice": "nar", "profile": {"apparent_age": "child"}},
                       headers=AUTH)
@@ -734,7 +742,7 @@ async def test_series_memory_carries_cast_and_voices_to_the_next_volume(drama_cl
     assert s2["characters"]["alice"]["voice"] == "nar"
     assert s2["characters"]["alice"]["profile_user"]["apparent_age"] == "child"
     # analysing the next volume starts from the series cast (pass 1 off by default)
-    await c.post("/api/books/vol3", json={**book_payload(), "title": "Tea Saga, Vol. 3", "analyze": True}, headers=AUTH)
+    await add_book(c, "vol3", title="Tea Saga, Vol. 3")
     s3 = await wait_done(c, "vol3")
     assert next(ch for ch in s3["characters"] if ch["id"] == "alice")["voice"] == "nar"
     # a book's series can be set by hand (e.g. a spin-off)
@@ -815,7 +823,7 @@ def test_a_book_re_split_by_a_newer_parser_keeps_its_analysis():
 
 async def test_upload_with_a_new_split_migrates_and_new_speakers_get_voices(drama_client):
     c = drama_client
-    await c.post("/api/books/book1", json={**book_payload(), "analyze": True}, headers=AUTH)
+    await add_book(c, "book1")
     await wait_done(c)
     await c.post("/api/books/book1/cast", json={}, headers=AUTH)
     s = await wait_done(c)
@@ -901,16 +909,14 @@ def test_mentions_are_narration_and_corrections_still_win():
     assert pub["q1"]["speaker"] == dz.find_character(script, "Bob") and "mention" not in pub["q1"]
 
 
-async def test_book_pictures_are_listed_and_served(drama_client):
+async def test_book_pictures_are_served(drama_client):
     c = drama_client
     payload = book_payload()
     payload["chapters"][0]["images"] = {"1": ["OEBPS/images/p1.jpg"]}
     payload["chapters"][0]["end_images"] = ["OEBPS/images/end.png", "OEBPS/images/p1.jpg"]
-    assert (await c.post("/api/books/book1", json=payload, headers=AUTH)).status == 200
+    await add_book(c, "book1", **payload, analyze=False)
     assert dz.picture_refs((await (await c.get("/api/books/book1", headers=AUTH)).json())) == \
         ["OEBPS/images/p1.jpg", "OEBPS/images/end.png"]
-    lst = await (await c.get("/api/books/book1/pictures", headers=AUTH)).json()
-    assert lst == {"have": [], "need": ["OEBPS/images/p1.jpg", "OEBPS/images/end.png"]}
     q = "/api/books/book1/picture?path=OEBPS%2Fimages%2Fp1.jpg"
     assert (await c.get(q, headers=AUTH)).status == 404  # not stored yet
     f = c.server.app[dz.DRAMA_STORE_KEY].picture_file("book1", "OEBPS/images/p1.jpg")  # as an import stores it
@@ -921,8 +927,6 @@ async def test_book_pictures_are_listed_and_served(drama_client):
     assert (await c.get(q)).status == 401  # token needed
     # only pictures the book refers to, no path tricks
     assert (await c.get("/api/books/book1/picture?path=..%2F..%2Fconfig.json", headers=AUTH)).status == 404
-    lst = await (await c.get("/api/books/book1/pictures", headers=AUTH)).json()
-    assert lst == {"have": ["OEBPS/images/p1.jpg"], "need": ["OEBPS/images/end.png"]}
 
 
 def test_later_passages_may_revise_earlier_lines_but_never_corrections():
@@ -1018,7 +1022,7 @@ async def test_tiers_from_analysis_override_series_and_bulk_voices(drama_client)
 
     c = drama_client
     app = c.server.app
-    await c.post("/api/books/vol1", json={**book_payload(), "title": "Tea Saga, Vol. 1", "analyze": True}, headers=AUTH)
+    await add_book(c, "vol1", title="Tea Saga, Vol. 1")
     s = await wait_done(c, "vol1")
     tiers = {ch["id"]: (ch["role"], ch["role_source"]) for ch in s["characters"]}
     # the model says extra, but Tom speaks a third of this tiny book's lines: never an extra then
@@ -1114,7 +1118,7 @@ def test_model_names_are_normalised_on_the_analysis_path():
 
 async def test_names_the_reader_types_are_kept_exactly(drama_client):
     c = drama_client
-    await c.post("/api/books/book1", json={**book_payload(), "analyze": True}, headers=AUTH)
+    await add_book(c, "book1")
     await wait_done(c)
     r = await c.patch("/api/books/book1/lines/c0p2q11", json={"speaker": "the butler", "delivery": ""}, headers=AUTH)
     s = await r.json()
@@ -1129,7 +1133,7 @@ async def test_names_the_reader_types_are_kept_exactly(drama_client):
 
 async def test_a_new_name_that_was_filed_under_someone_else_becomes_its_own_character(drama_client):
     c = drama_client
-    await c.post("/api/books/book1", json={**book_payload(), "analyze": True}, headers=AUTH)
+    await add_book(c, "book1")
     await wait_done(c)
     app = c.server.app
     store = app[dz.DRAMA_STORE_KEY]
@@ -1154,7 +1158,7 @@ async def test_a_new_name_that_was_filed_under_someone_else_becomes_its_own_char
 
 async def test_manual_edits_and_flags_are_kept_as_reports_of_incorrect_analysis(drama_client):
     c = drama_client
-    await c.post("/api/books/book1", json={**book_payload(), "analyze": True}, headers=AUTH)
+    await add_book(c, "book1")
     await wait_done(c)
     await c.patch("/api/books/book1/lines/c0p2q11", json={"speaker": "alice", "delivery": "scared"}, headers=AUTH)
     await c.patch("/api/books/book1/lines/c0p2q11", json={"speaker": "alice", "delivery": "scared"}, headers=AUTH)  # no change
@@ -1183,7 +1187,7 @@ async def test_manual_edits_and_flags_are_kept_as_reports_of_incorrect_analysis(
 
 async def test_characters_are_described_by_their_own_voice(drama_client):
     c = drama_client
-    await c.post("/api/books/book1", json={**book_payload(), "analyze": True}, headers=AUTH)
+    await add_book(c, "book1")
     await wait_done(c)
     # a voice chosen later replaces the stale description
     r = await c.patch("/api/voices/nar", json={"description": "A calm, warm storyteller's voice."}, headers=AUTH)
@@ -1296,7 +1300,7 @@ async def test_generic_voices_are_picked_and_old_pool_voices_replaced(drama_clie
 
     c = drama_client
     app = c.server.app
-    await c.post("/api/books/book1", json={**book_payload(), "analyze": True}, headers=AUTH)
+    await add_book(c, "book1")
     await wait_done(c)
     assert app[dz.DRAMA_STORE_KEY].script("book1")["characters"]["tom"]["pool_pick"] == "pool-m-child"
     # A book cast with the old pool: its characters move to the new one, and the old voices go.
@@ -1330,7 +1334,7 @@ async def test_past_voices_list_earlier_versions_and_voices_and_bring_one_back(d
 
     c = drama_client
     app = c.server.app
-    await c.post("/api/books/book1", json={**book_payload(), "analyze": True}, headers=AUTH)
+    await add_book(c, "book1")
     await wait_done(c)
     voices = app[VOICES_KEY]
     voices.add("Second", wav_bytes(b"\x20\x00" * 2400, 24000), "Hi.", voice_id="v2")
@@ -1411,7 +1415,7 @@ async def test_the_labelling_pass_fills_profiles(aiohttp_client, tmp_path, monke
 
     monkeypatch.setattr(dz.LocalLlm, "complete", fake)
     c = await aiohttp_client(make_app(make_cfg(tmp_path), specs=SPECS))
-    await c.post("/api/books/book1", json={**book_payload(), "analyze": True}, headers=AUTH)
+    await add_book(c, "book1")
     s = await wait_done(c)
     assert "profile_updates" in seen[0][1]["properties"] and "Character profiles" in seen[0][0]
     tom = next(ch for ch in s["characters"] if ch["id"] == "tom")
@@ -1457,8 +1461,7 @@ async def test_an_uploaded_epub_is_parsed_analysed_and_cast(drama_client, tmp_pa
     stored = await (await c.get(f"/api/books/{book['id']}", headers=AUTH)).json()
     assert stored["chapters"][0]["quotes"][0][0].startswith("c0p")
     assert (await c.get(f"/api/books/{book['id']}/cover", headers=AUTH)).status == 200
-    pics = await (await c.get(f"/api/books/{book['id']}/pictures", headers=AUTH)).json()
-    assert pics == {"have": ["p.jpg"], "need": []}
+    assert (await c.get(f"/api/books/{book['id']}/picture?path=p.jpg", headers=AUTH)).status == 200
     # adding it again (here by path, allowed from this PC) keeps the analysis
     r = await c.post("/api/library/import", json={"path": str(path), "series": "Tea Books"}, headers=AUTH)
     again = await r.json()
@@ -1677,12 +1680,12 @@ async def test_series_can_be_changed_applied_renamed_and_merged(drama_client):
 
     c = drama_client
     app = c.server.app
-    await c.post("/api/books/vol1", json={**book_payload(), "title": "Tea Saga, Vol. 1", "analyze": True}, headers=AUTH)
+    await add_book(c, "vol1", title="Tea Saga, Vol. 1")
     await wait_done(c, "vol1")
     await c.patch("/api/books/vol1/characters/alice", json={"voice": "nar"}, headers=AUTH)
 
     # volume 2 is detected as its own series ("Tea Saga Gaiden"), analysed and cast with voices of its own
-    await c.post("/api/books/gaiden02", json={**book_payload(), "title": "Tea Saga Gaiden 2", "analyze": True}, headers=AUTH)
+    await add_book(c, "gaiden02", title="Tea Saga Gaiden 2")
     await wait_done(c, "gaiden02")
     await c.post("/api/books/gaiden02/cast", json={}, headers=AUTH)
     s = await wait_cast(c, "gaiden02")
@@ -1716,7 +1719,7 @@ async def test_series_can_be_changed_applied_renamed_and_merged(drama_client):
     store = app[DRAMA_STORE_KEY]
     assert store.summary("vol1")["series"] == store.summary("gaiden02")["series"] == "Tea Chronicles"
     # merge: a third book's series folds into it; the same characters become one, the existing voice wins
-    await c.post("/api/books/side", json={**book_payload(), "title": "Tea Side Stories", "analyze": True}, headers=AUTH)
+    await add_book(c, "side", title="Tea Side Stories")
     await wait_done(c, "side")
     await c.post("/api/books/side/series", json={}, headers=AUTH)
     r = await (await c.post("/api/series/rename", json={"from": "Tea Side Stories", "to": "Tea Chronicles"},
@@ -1747,8 +1750,7 @@ async def test_a_characters_voice_follows_across_the_series(drama_client):
     store = app[DRAMA_STORE_KEY]
     app[VOICES_KEY].add("Other", wav_bytes(b"\x10\x00" * 2400, 24000), "Hello.", voice_id="other")
     for book in ("v1", "v2", "v3"):
-        await c.post(f"/api/books/{book}", json={**book_payload(), "title": f"Tea Saga, Vol. {book[1]}", "analyze": True},
-                     headers=AUTH)
+        await add_book(c, book, title=f"Tea Saga, Vol. {book[1]}")
         await wait_done(c, book)
     for book in ("v1", "v2"):
         s = store.script(book)
@@ -1813,7 +1815,7 @@ async def test_analysis_runs_while_reading_and_waits_while_designing(drama_clien
     activity = c.server.app[ACTIVITY_KEY]
     activity.idle_after_s, activity.design_pause_s = 30, 0.8
     activity.touch()  # someone is reading: analysis goes on next to the speech model
-    await c.post("/api/books/book1", json={**book_payload(), "analyze": True}, headers=AUTH)
+    await add_book(c, "book1")
     s = await wait_done(c)
     assert s["status"] == "done" and analyzer.llm.shared
     activity.touch_design()  # someone designs voices: analysis waits until a pause after the last design
@@ -1907,8 +1909,7 @@ async def test_queue_api_reorders_removes_and_survives_a_restart(aiohttp_client,
     cfg = make_cfg(tmp_path)
     c = await aiohttp_client(make_app(cfg, specs=SPECS))
     for b in ("b1", "b2", "b3", "b4"):
-        r = await c.post(f"/api/books/{b}", json={**book_payload(), "title": f"Book {b}", "analyze": True}, headers=AUTH)
-        assert r.status == 200
+        await add_book(c, b, title=f"Book {b}")
     for _ in range(50):
         q = await (await c.get("/api/queue", headers=AUTH)).json()
         if q["current"]:
@@ -1946,7 +1947,7 @@ async def test_queue_api_reorders_removes_and_survives_a_restart(aiohttp_client,
 
     # A series volume queues ahead of its later volumes (they inherit its cast), not at the back.
     for b, title in (("s3", "Saga, Vol. 3"), ("s1", "Saga, Vol. 1"), ("s2", "Saga, Vol. 2: The Middle")):
-        await c.post(f"/api/books/{b}", json={**book_payload(), "title": title, "analyze": True}, headers=AUTH)
+        await add_book(c, b, title=title)
     q = await (await c.get("/api/queue", headers=AUTH)).json()
     assert [b["id"] for b in q["queued"]] == ["b4", "b3", "b2", "s1", "s2", "s3"]
     release.set()
@@ -1954,7 +1955,7 @@ async def test_queue_api_reorders_removes_and_survives_a_restart(aiohttp_client,
 async def test_rename_book_sets_volume_order_keeps_series_and_survives_reupload(drama_client):
     c = drama_client
     for b, title in (("v1", "Saga, Vol. 1"), ("v2", "Saga 2: The Middle")):
-        await c.post(f"/api/books/{b}", json={**book_payload(), "title": title}, headers=AUTH)
+        await add_book(c, b, title=title, analyze=False)
     await c.post("/api/books/v2/series", json={"series": "Saga"}, headers=AUTH)
     assert (await c.patch("/api/books/v2", json={"title": "  "}, headers=AUTH)).status == 400
     r = await c.patch("/api/books/v2", json={"title": "Saga, Vol. 2: The Middle"}, headers=AUTH)
@@ -1965,7 +1966,7 @@ async def test_rename_book_sets_volume_order_keeps_series_and_survives_reupload(
     r = await c.patch("/api/books/v1", json={"title": "The Beginning"}, headers=AUTH)
     assert (await r.json())["series"] == "Saga"
     # Uploading the same file again keeps the reader's title.
-    await c.post("/api/books/v2", json={**book_payload(), "title": "Saga 2: The Middle"}, headers=AUTH)
+    await add_book(c, "v2", title="Saga 2: The Middle", analyze=False)
     books = {b["id"]: b for b in (await (await c.get("/api/books", headers=AUTH)).json())["books"]}
     assert books["v2"]["title"] == "Saga, Vol. 2: The Middle" and books["v2"]["series"] == "Saga"
 
@@ -1979,7 +1980,7 @@ async def test_queue_analyse_now_and_send_to_bottom_set_the_current_book_aside(a
     monkeypatch.setattr(dz.LocalLlm, "complete", blocking)
     c = await aiohttp_client(make_app(make_cfg(tmp_path), specs=SPECS))
     for b in ("b1", "b2", "b3"):
-        await c.post(f"/api/books/{b}", json={**book_payload(), "title": f"Book {b}", "analyze": True}, headers=AUTH)
+        await add_book(c, b, title=f"Book {b}")
 
     async def queue():
         return await (await c.get("/api/queue", headers=AUTH)).json()
@@ -2019,7 +2020,7 @@ async def test_series_volumes_are_always_analysed_in_order(aiohttp_client, tmp_p
     c = await aiohttp_client(make_app(make_cfg(tmp_path), specs=SPECS))
 
     async def add(b, title):
-        await c.post(f"/api/books/{b}", json={**book_payload(), "title": title, "analyze": True}, headers=AUTH)
+        await add_book(c, b, title=title)
 
     async def current_is(book):
         for _ in range(100):
@@ -2061,7 +2062,7 @@ async def test_analysis_queue_defaults_to_series_order_and_resets_manual_when_em
     c = await aiohttp_client(make_app(make_cfg(tmp_path), specs=SPECS))
 
     async def add(b, title):
-        assert (await c.post(f"/api/books/{b}", json={**book_payload(), "title": title, "analyze": True}, headers=AUTH)).status == 200
+        await add_book(c, b, title=title)
 
     async def current_is(book):
         for _ in range(100):
@@ -2147,9 +2148,8 @@ async def test_cover_thumbnails_and_series_sheets(drama_client):
 
     c = drama_client
     for b, color in (("b1", (255, 0, 0)), ("b2", (0, 0, 255))):
-        r = await c.post(f"/api/books/{b}", json={**book_payload(), "cover": base64.b64encode(jpeg(color)).decode()}, headers=AUTH)
-        assert r.status == 200
-    await c.post("/api/books/b3", json=book_payload(), headers=AUTH)  # no cover
+        await add_book(c, b, cover=base64.b64encode(jpeg(color)).decode(), analyze=False)
+    await add_book(c, "b3", analyze=False)  # no cover
     books = {b["id"]: b for b in (await (await c.get("/api/books", headers=AUTH)).json())["books"]}
     assert books["b1"]["cover_v"] > 0 and books["b3"]["cover_v"] == 0
 
@@ -2185,7 +2185,7 @@ def test_describing_the_cast_copes_with_a_profile_stored_as_null():
 
 async def test_who_narrates_a_section_can_be_corrected(drama_client):
     c = drama_client
-    await c.post("/api/books/book1", json={**book_payload(), "analyze": True}, headers=AUTH)
+    await add_book(c, "book1")
     await wait_done(c)
     r = await c.patch("/api/books/book1/narration", json={"chapter": 0, "paragraph": 0, "narrator": "alice"}, headers=AUTH)
     assert r.status == 200
@@ -2211,7 +2211,7 @@ async def test_a_line_can_be_read_as_part_of_the_narration(drama_client):
     from elvenreader_server import bookfile
 
     c = drama_client
-    await c.post("/api/books/book1", json={**book_payload(), "analyze": True}, headers=AUTH)
+    await add_book(c, "book1")
     await wait_done(c)
     r = await c.patch("/api/books/book1/lines/c0p2q11", json={"mention": True}, headers=AUTH)
     line = (await r.json())["lines"]["c0p2q11"]
@@ -2231,7 +2231,7 @@ async def test_a_line_can_be_read_as_part_of_the_narration(drama_client):
 
 async def test_users_read_everything_but_change_only_their_books(drama_client):
     c = drama_client
-    await c.post("/api/books/book1", json={**book_payload(), "analyze": True}, headers=AUTH)
+    await add_book(c, "book1")
     await wait_done(c)
     assert (await (await c.get("/api/me", headers=AUTH)).json())["owner"] is True
     sam = await (await c.post("/api/users", json={"name": "Sam"}, headers=AUTH)).json()
@@ -2248,9 +2248,6 @@ async def test_users_read_everything_but_change_only_their_books(drama_client):
     assert r.status == 403 and "books you added" in (await r.json())["error"]
     assert (await c.patch("/api/books/book1/characters/alice", json={"role": "extra"}, headers=SAM)).status == 403
     assert (await c.post("/api/books/book1/analyze", json={}, headers=SAM)).status == 403
-    # Nor overwrite it by uploading another book under its id (which would also make it his).
-    r = await c.post("/api/books/book1", json={**book_payload(), "title": "Mine now", "reanalyze": True}, headers=SAM)
-    assert r.status == 403 and (await (await c.get("/api/books", headers=SAM)).json())["books"][0]["can_edit"] is False
     assert (await c.post("/api/pronunciations", json={"term": "Alice", "respelling": "Aleese", "scope": "book",
                                                       "book": "book1"}, headers=SAM)).status == 403
     # ...but may report wrong analysis and keep a place in it.
@@ -2258,7 +2255,7 @@ async def test_users_read_everything_but_change_only_their_books(drama_client):
     assert (await c.put("/api/books/book1/bookmark", json={"chapter": 0, "paragraph": 1}, headers=SAM)).status == 200
 
     # A book Sam adds is his to change (and the admin's).
-    await c.post("/api/books/book2", json={**book_payload(), "analyze": True}, headers=SAM)
+    await add_book(c, "book2", headers=SAM)
     await wait_done(c, "book2")
     books = {b["id"]: b["can_edit"] for b in (await (await c.get("/api/books", headers=SAM)).json())["books"]}
     assert books == {"book1": False, "book2": True}
@@ -2281,12 +2278,12 @@ async def test_users_read_everything_but_change_only_their_books(drama_client):
 
 async def test_a_tester_sees_only_the_books_they_added(drama_client):
     c = drama_client
-    await c.post("/api/books/book1", json={**book_payload(), "analyze": True}, headers=AUTH)  # the admin's
+    await add_book(c, "book1")  # the admin's
     await wait_done(c)
     tia = await (await c.post("/api/users", json={"name": "Tia"}, headers=AUTH)).json()
     TIA = {"Authorization": f"Bearer {tia['token']}"}
     # Tia adds a book as a regular user, then the admin makes her a tester.
-    assert (await c.post("/api/books/book2", json={**book_payload(), "analyze": True}, headers=TIA)).status == 200
+    await add_book(c, "book2", headers=TIA)
     await wait_done(c, "book2")
     patched = await (await c.patch(f"/api/users/{tia['id']}", json={"tester": True}, headers=AUTH)).json()
     assert patched["tester"] is True and (await (await c.get("/api/me", headers=TIA)).json())["tester"] is True
@@ -2297,14 +2294,11 @@ async def test_a_tester_sees_only_the_books_they_added(drama_client):
                  "/api/books/book1/bookmark", "/api/pronunciations?book=book1"):
         assert (await c.get(path, headers=TIA)).status == 404, path
     assert (await c.put("/api/books/book1/bookmark", json={"chapter": 0, "paragraph": 1}, headers=TIA)).status == 404
-    assert (await c.post("/api/books/book1", json=book_payload(), headers=TIA)).status == 404
     assert not [v for g in (await (await c.get("/api/series", headers=TIA)).json())["series"]
                 for v in g["volumes"] if v["id"] == "book1"]
     assert (await (await c.get("/api/reports", headers=TIA)).json())["reports"] == []
 
     # Testers cannot add or import books (403); regular users and admins still can.
-    r_add = await c.post("/api/books/book3", json=book_payload(), headers=TIA)
-    assert r_add.status == 403 and "Testers can't add books" in (await r_add.json())["error"]
     r_imp = await c.post("/api/library/import", json={"path": "nonexistent.epub"}, headers=TIA)
     assert r_imp.status == 403 and "Testers can't add books" in (await r_imp.json())["error"]
 
@@ -2313,7 +2307,7 @@ async def test_a_tester_sees_only_the_books_they_added(drama_client):
     # A tester's books are hidden from other users too (not from the admin).
     sam = await (await c.post("/api/users", json={"name": "Sam"}, headers=AUTH)).json()
     SAM = {"Authorization": f"Bearer {sam['token']}"}
-    assert (await c.post("/api/books/book3", json=book_payload(), headers=SAM)).status == 200
+    await add_book(c, "book3", analyze=False, headers=SAM)
     assert {b["id"] for b in (await (await c.get("/api/books", headers=SAM)).json())["books"]} == {"book1", "book3"}
     assert (await c.get("/api/books/book2/script", headers=SAM)).status == 404
     assert "book2" not in {v["id"] for g in (await (await c.get("/api/series", headers=SAM)).json())["series"]
@@ -2323,7 +2317,7 @@ async def test_a_tester_sees_only_the_books_they_added(drama_client):
     # No longer a tester: the whole library again (and can add books again). The admin can't be one.
     await c.patch(f"/api/users/{tia['id']}", json={"tester": False}, headers=AUTH)
     assert {b["id"] for b in (await (await c.get("/api/books", headers=TIA)).json())["books"]} == {"book1", "book2", "book3"}
-    assert (await c.post("/api/books/book4", json=book_payload(), headers=TIA)).status == 200
+    await add_book(c, "book4", analyze=False, headers=TIA)
     owner = (await (await c.get("/api/me", headers=AUTH)).json())["id"]
     assert (await c.patch(f"/api/users/{owner}", json={"tester": True}, headers=AUTH)).status == 400
 
@@ -2331,14 +2325,14 @@ async def test_a_tester_sees_only_the_books_they_added(drama_client):
 async def test_deleting_a_book(drama_client):
     c = drama_client
     store = c.server.app[dz.DRAMA_STORE_KEY]
-    await c.post("/api/books/book1", json={**book_payload(), "analyze": True}, headers=AUTH)  # the admin's
+    await add_book(c, "book1")  # the admin's
     await wait_done(c)
     sam = await (await c.post("/api/users", json={"name": "Sam"}, headers=AUTH)).json()
     SAM = {"Authorization": f"Bearer {sam['token']}"}
     assert (await c.delete("/api/books/book1", headers=SAM)).status == 403  # not his
 
     # A book both added leaves only his library when he deletes it.
-    await c.post("/api/books/book2", json={**book_payload(), "analyze": True}, headers=SAM)
+    await add_book(c, "book2", headers=SAM)
     await wait_done(c, "book2")
     owner = (await (await c.get("/api/me", headers=AUTH)).json())["id"]
     store.add_user("book2", owner)
@@ -2360,11 +2354,11 @@ async def test_deleting_a_book(drama_client):
 
 async def test_user_pronunciations_follow_the_users_books(drama_client):
     c = drama_client
-    await c.post("/api/books/book1", json={**book_payload(), "analyze": True}, headers=AUTH)  # the admin's
+    await add_book(c, "book1")  # the admin's
     await wait_done(c)
     sam = await (await c.post("/api/users", json={"name": "Sam"}, headers=AUTH)).json()
     SAM = {"Authorization": f"Bearer {sam['token']}"}
-    await c.post("/api/books/book2", json={**book_payload(), "analyze": True}, headers=SAM)
+    await add_book(c, "book2", headers=SAM)
     await wait_done(c, "book2")
     r = await c.post("/api/pronunciations", json={"term": "Alice", "respelling": "Aleese", "scope": "user"}, headers=AUTH)
     assert r.status == 201 and (await r.json())["scope"] == "user"

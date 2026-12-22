@@ -134,11 +134,9 @@ def _unseen(request: web.Request) -> web.Response | None:
         if can_see(request, book):
             continue
         try:
-            exists = request.app[DRAMA_STORE_KEY].book(book) is not None
+            request.app[DRAMA_STORE_KEY].book(book)  # raises for what can't be a book id
         except ValueError:
             continue  # not a book id: the handler says so
-        if not exists and method == "POST" and path == f"/api/books/{book}":
-            continue  # adding a new book
         return web.json_response({"error": "No such book"}, status=404)
     if m := _VOICE.match(path):  # a character voice of a book they may not see
         from .voice_edit import hidden_voices
@@ -159,10 +157,8 @@ def check(request: web.Request) -> web.Response | None:
         return forbidden("Testers can't add books") if is_tester(request) else None
     if path in _ANYONE:
         return None
-    if m := _BOOK.match(path):  # a book: anyone adds one (they may change it then); otherwise it must be theirs
+    if m := _BOOK.match(path):  # a book must be theirs
         book, rest = m.group(1), m.group(2) or ""
-        if method == "POST" and rest == "":
-            return forbidden("Testers can't add books") if is_tester(request) else None
         if rest in ("/bookmark", "/reports", "/offline-clips"):
             return None
         return None if can_book(request, book) else forbidden("You can only change books you added")
