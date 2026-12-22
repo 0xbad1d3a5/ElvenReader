@@ -8,10 +8,20 @@ const SUPPORTED_BOOK_FORMAT_VERSION = 1;
 const OFFLINE_DB_NAME = "elvenreader-offline";
 const OFFLINE_CLIP_BATCH = 50;
 
+// The server marks every response. Without the mark it came from something in between (Cloudflare, a login portal).
+const genuine = (res) => !!res && res.headers.has("X-ElvenReader");
+const fromElsewhere = (res) => !genuine(res) && (!res.ok || (res.headers.get("Content-Type") || "").includes("html"));
+
 self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches.open(CACHE).then((c) => c.addAll(SHELL_URLS)).then(() => self.skipWaiting())
-  );
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE);
+    await Promise.all(SHELL_URLS.map(async (url) => {
+      const res = await fetch(url, { cache: "reload" });
+      if (!res.ok || !genuine(res)) throw new Error("Not from ElvenReader: " + url);  // keep the worker we have
+      await cache.put(url, res);
+    }));
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener("activate", (event) => {
@@ -24,6 +34,21 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+/* The page comes from the cache at once, so a slow or missing server can't hold it up. Updates arrive with a new
+   worker (its CACHE name changes with the page), which the browser looks for whenever a page opens. ?fresh asks the
+   server itself, whatever it answers: the way through a challenge page. */
+async function openPage(req, url) {
+  const cache = await caches.open(CACHE);
+  const saved = await cache.match("/books");
+  const fresh = url.searchParams.has("fresh");
+  if (saved && !fresh && !saved.headers.has("X-ElvenReader-Local")) return saved;
+  const res = await fetch(req).catch(() => null);
+  if (res && res.type === "opaqueredirect") return res;
+  if (!genuine(res) || res.status >= 500) return (fresh && res && res.status < 500 ? res : saved) || res || Response.error();
+  if (res.ok) await cache.put("/books", res.clone()).catch(() => {});
+  return res;
+}
+
 self.addEventListener("fetch", (event) => {
   const req = event.request;
   if (req.method !== "GET") return;
@@ -32,22 +57,7 @@ self.addEventListener("fetch", (event) => {
   if (url.pathname.startsWith("/api/") || url.pathname === "/sw.js") return;
 
   if ((req.mode === "navigate" && url.pathname === "/") || url.pathname === "/books" || url.pathname.startsWith("/books/")) {
-    event.respondWith(
-      fetch(req)
-        .catch(() => null)
-        .then(async (res) => {
-          // A tunnel outage returns an HTTP error page rather than rejecting fetch.
-          if (!res || res.status >= 500) {
-            const shell = await caches.match("/books", { cacheName: CACHE });
-            return shell || res || Response.error();
-          }
-          if (res.ok) {
-            const copy = res.clone();
-            caches.open(CACHE).then((c) => c.put("/books", copy)).catch(() => {});
-          }
-          return res;
-        })
-    );
+    event.respondWith(openPage(req, url));
     return;
   }
 
@@ -56,7 +66,7 @@ self.addEventListener("fetch", (event) => {
       caches.open(CACHE).then((c) =>
         c.match(url.pathname).then((cached) => {
           const fresh = fetch(req).then((res) => {
-            if (res && res.ok) c.put(url.pathname, res.clone());
+            if (res.ok && genuine(res)) c.put(url.pathname, res.clone());
             return res;
           }).catch(() => cached);
           return cached || fresh;
@@ -271,6 +281,7 @@ async function broadcastJobs() {
 async function swFetch(path, token, opts = {}) {
   const headers = { Authorization: "Bearer " + token, ...(opts.headers || {}) };
   const r = await fetch(path, { cache: "no-cache", ...opts, headers });
+  if (fromElsewhere(r)) throw new Error("Server unreachable");
   if (!r.ok) {
     let msg = "HTTP " + r.status;
     try {
@@ -705,6 +716,7 @@ async function unpackBundleStream(res, meta, onProgress) {
     await processBuffer();
   }
   await flushClips();
+  if (state !== 0 || buffered) throw new Error("The download ended early");
 }
 
 async function saveBgRecords(bg, meta, strict, onStep) {
@@ -720,9 +732,9 @@ async function saveBgRecords(bg, meta, strict, onStep) {
       if (strict) throw err;
       continue;
     }
-    if (!res || !res.ok) {
+    if (!res || !res.ok || fromElsewhere(res)) {
       if (!badStatus && res) badStatus = res.status;
-      if (strict) throw new Error(`HTTP ${res ? res.status : 0}`);
+      if (strict) throw new Error(res && res.ok ? "Server unreachable" : `HTTP ${res ? res.status : 0}`);
       continue;
     }
     const url = record.request.url;

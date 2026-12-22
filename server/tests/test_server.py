@@ -70,33 +70,76 @@ async def test_pwa_shell_assets_are_public(client):
     assert "elvenreader-shell-" in sw_body and "/books" in sw_body and '"/api/"' in sw_body
 
 
-async def test_reader_falls_back_on_tunnel_outage(client):
+async def test_every_answer_is_marked_as_from_this_server(client, monkeypatch):
+    """The site takes an unmarked error for an outage in between, so our own must be marked: failures too."""
+    from elvenreader_server.app import ENGINES_KEY
+
+    async def ask(method, path, status, **kw):
+        r = await client.request(method, path, **kw)
+        assert r.status == status and "X-ElvenReader" in r.headers, path
+
+    await ask("GET", "/books", 200)
+    await ask("GET", "/api/ping", 200)
+    await ask("GET", "/api/me", 401)
+    await ask("GET", "/api/nothing-here", 404, headers=AUTH)
+    await ask("GET", "/", 302, allow_redirects=False)
+
+    def fail(error):
+        def run(*a, **kw):
+            raise error
+        return run
+
+    monkeypatch.setattr(client.server.app[ENGINES_KEY], "synthesize", fail(EngineError("worker died", 503)))
+    await ask("POST", "/api/tts", 503, json={"text": "hi"}, headers=AUTH)
+    monkeypatch.setattr(client.server.app[ENGINES_KEY], "status", fail(RuntimeError("a bug")))
+    await ask("GET", "/api/health", 500, headers=AUTH)
+
+
+async def test_the_saved_page_opens_whatever_answers(client):
     node = shutil.which("node")
     if not node:
         pytest.skip("needs Node.js to run the service worker")
+    client.server.app[CONFIG_KEY].local_admin = False
     worker = await (await client.get("/sw.js")).text()
     harness = """
 const assert = require("node:assert/strict");
-const handlers = {};
-const self = { location: { origin: "https://reader.test" }, addEventListener: (k, fn) => handlers[k] = fn };
-const shell = { status: 200 };
-const caches = { match: async path => path === "/books" ? shell : undefined };
-async function navigate(path, status) {
-  const request = { url: self.location.origin + path, method: "GET", mode: "navigate" };
-  globalThis.fetch = async () => ({ status, ok: false });
-  let response;
-  handlers.fetch({ request, respondWith: r => { response = r; } });
-  return response;
+const handlers = {}, store = new Map();
+const self = { location: { origin: "https://reader.test" }, skipWaiting: async () => {}, addEventListener: (k, fn) => handlers[k] = fn };
+const caches = { open: async () => ({ match: async k => store.get(k), put: async (k, v) => { store.set(k, v); } }) };
+const ours = (body, status = 200, extra = {}) => new Response(body, { status, headers: { "X-ElvenReader": "1", ...extra } });
+const theirs = (body, status = 200) => new Response(body, { status, headers: { "Content-Type": "text/html" } });
+let answer;
+globalThis.fetch = async () => answer();
+const install = () => { let p; handlers.install({ waitUntil: x => { p = x; } }); return p; };
+async function open(path) {
+  let p;
+  handlers.fetch({ request: { url: self.location.origin + path, method: "GET", mode: "navigate" }, respondWith: r => { p = r; } });
+  return p && await (await p).text();
 }
 """
     checks = """
 (async () => {
-  assert.equal(await navigate("/", 530), shell);
-  assert.equal(await navigate("/books/demo", 502), shell);
-  assert.equal((await navigate("/books", 403)).status, 403);
-  assert.equal(await navigate("/api/me", 530), undefined);
-  caches.match = async () => undefined;
-  assert.equal((await navigate("/", 530)).status, 530);
+  answer = () => theirs("maintenance");
+  await assert.rejects(install());
+  assert.equal(store.size, 0);  // a 200 that isn't ours is never saved
+  assert.equal(await open("/books"), "maintenance");
+  assert.equal(store.size, 0);
+  answer = () => ours("page");
+  await install();
+  store.set("/books", ours("page"));
+  for (const a of [() => new Promise(() => {}), () => { throw new TypeError("offline"); }, () => theirs("tunnel error", 530), () => theirs("maintenance")]) {
+    answer = a;
+    assert.equal(await open("/"), "page"); store.set("/books", ours("page"));
+    assert.equal(await open("/books/demo"), "page"); store.set("/books", ours("page"));
+  }
+  assert.equal(await open("/api/me"), undefined);
+  answer = () => theirs("challenge", 403);
+  assert.equal(await open("/books?fresh=1"), "challenge");
+  answer = () => theirs("tunnel error", 530);
+  assert.equal(await open("/books?fresh=1"), "page");
+  store.set("/books", ours("old token", 200, { "X-ElvenReader-Local": "1" }));
+  answer = () => ours("new token", 200, { "X-ElvenReader-Local": "1" });
+  assert.equal(await open("/books"), "new token");
 })().catch(err => { console.error(err); process.exitCode = 1; });
 """
     subprocess.run([node, "-"], input=harness + worker + checks, encoding="utf-8", check=True, timeout=10)

@@ -12,8 +12,9 @@ at home or away. No cloud service: a PC server plus its website.
   while it plays with every character's voice, correct speakers, edit voices. It works on any
   device on your network or your own VPN.
 * **Offline reading:** sign in over HTTPS (or localhost) and use **Offline** on a book to save
-  text or text with narrator audio. If the connection or Cloudflare Tunnel goes down, open the
-  same site in the same browser profile to use your saved books. A first visit needs a connection.
+  text or text with narrator audio. The site opens from what the browser saved and checks with the
+  server meanwhile, so it also works when the connection, the Cloudflare Tunnel or the PC is down.
+  A first visit needs a connection.
 
 ```mermaid
 flowchart LR

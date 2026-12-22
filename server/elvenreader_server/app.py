@@ -62,6 +62,7 @@ CACHE_KEY = web.AppKey("cache", AudioCache)
 EXTRA_KEY = web.AppKey("extra", dict)
 READERS_KEY = web.AppKey("readers", dict)  # reading page -> (the passage it is playing, when it said so)
 
+ORIGIN_HEADER = "X-ElvenReader"  # on every response (_mark_response); viewer.html and sw.js look for it
 _PUBLIC_PATHS = {"/api/ping", "/manifest.webmanifest", "/sw.js", "/icon.svg"}
 _LOOPBACK_ONLY_PATHS = {"/"}
 _LOOPBACK = {"127.0.0.1", "::1"}
@@ -1163,6 +1164,7 @@ def viewer_asset_hash() -> str:
     h = hashlib.sha256()
     h.update(vp.read_bytes())
     h.update(sp.read_bytes())
+    h.update(viewer_version().encode())  # in the cached page: a new version must always bring a new worker
     digest = h.hexdigest()[:12]
     _VIEWER_HASH_CACHE = (stamp, digest)
     return digest
@@ -1212,7 +1214,9 @@ async def pwa_icon(request: web.Request) -> web.Response:
 
 async def service_worker(request: web.Request) -> web.Response:
     path = Path(__file__).parent / "web" / "sw.js"
-    js = path.read_text(encoding="utf-8").replace("__HASH__", viewer_asset_hash())
+    # This PC's page differs (the token is in it), so it has a worker, and a cached page, of its own.
+    version = viewer_asset_hash() + ("-local" if is_local(request) else "")
+    js = path.read_text(encoding="utf-8").replace("__HASH__", version)
     return web.Response(
         text=js,
         content_type="application/javascript",
@@ -1228,7 +1232,16 @@ async def viewer_page(request: web.Request) -> web.Response:
     page = page.replace("__TOKEN__", json.dumps(token))
     # The page's version, so a device's reports show whether it has reloaded since, and it can offer a reload.
     page = page.replace("__VERSION__", json.dumps(viewer_version()))
-    return web.Response(text=page, content_type="text/html", headers={"Cache-Control": "no-store"})
+    headers = {"Cache-Control": "no-store"}
+    if token is not None:
+        headers["X-ElvenReader-Local"] = "1"  # sw.js: keep fetching it, a saved copy could hold an old token
+    return web.Response(text=page, content_type="text/html", headers=headers)
+
+
+async def _mark_response(request: web.Request, response: web.StreamResponse) -> None:
+    """Every answer from this server says so: one without it (an outage page, a challenge, a rate limit) came from
+    something in between, and the site then goes offline instead of showing it. Our own errors, 5xx too, stay errors."""
+    response.headers[ORIGIN_HEADER] = "1"
 
 
 async def client_log(request: web.Request) -> web.Response:
@@ -1249,6 +1262,7 @@ def make_app(
 ) -> web.Application:
     data = cfg.data_path
     app = web.Application(middlewares=[auth_middleware], client_max_size=20 * 1024 * 1024)
+    app.on_response_prepare.append(_mark_response)
     app[CONFIG_KEY] = cfg
     app[READERS_KEY] = {}
     app[ENGINES_KEY] = manager or EngineManager(
