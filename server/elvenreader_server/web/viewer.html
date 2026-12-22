@@ -624,6 +624,18 @@ async function activeServiceWorker() {
   }
 }
 
+/* Opens the library from the server itself rather than the saved page, this once (sw.js). */
+async function openFresh() {
+  const sw = await activeServiceWorker();
+  if (sw) await new Promise((resolve) => {
+    const ch = new MessageChannel();
+    ch.port1.onmessage = resolve;
+    setTimeout(resolve, 1000);
+    sw.postMessage({ type: "open-fresh" }, [ch.port2]);
+  });
+  location.href = "/books";
+}
+
 const OFFLINE_SCHEMA_VERSION = 1;
 const SUPPORTED_BOOK_FORMAT_VERSION = 1;
 const OFFLINE_DB_NAME = "elvenreader-offline";
@@ -1864,7 +1876,6 @@ async function loadMe() {
   }
 }
 function reloadWhenOnline() { ONLINE_LISTENERS.add((online) => { if (online) location.reload(); }); }
-if (new URLSearchParams(location.search).has("fresh")) history.replaceState(null, "", location.pathname + location.hash);
 if (!TOKEN) tokenScreen(sessionStorage.getItem("signedOut") ? "Signed out." : "");
 else loadMe().then(() => tokenScreen.shown || openRoute()).catch(e => tokenScreen.shown || $("#app").replaceChildren(h("p", { style: { padding: "20px" } }, "Error: " + e.message)));
 if (TOKEN) { pollGpu(true); beat(); }  // opening a page is using the site
@@ -2502,7 +2513,7 @@ async function libraryView() {
           ];
           if (!IS_ONLINE) items.push({ text: "Check connection now", run: () => probeOnline() },
             { text: "Reload from the server", title: "Skips the page saved on this device; use it if the connection asks for a check first",
-              run: () => { location.href = "/books?fresh=1"; } });
+              run: openFresh });
           if (!EMBEDDED_TOKEN) {
             items.push("-");
             items.push({ text: "Sign out", title: "Forget this device's link; open another user's link to switch", run: signOut });

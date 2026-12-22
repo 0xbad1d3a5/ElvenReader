@@ -35,12 +35,15 @@ self.addEventListener("activate", (event) => {
 });
 
 /* The page comes from the cache at once, so a slow or missing server can't hold it up. Updates arrive with a new
-   worker (its CACHE name changes with the page), which the browser looks for whenever a page opens. ?fresh asks the
-   server itself, whatever it answers: the way through a challenge page. */
-async function openPage(req, url) {
+   worker (its CACHE name changes with the page), which the browser looks for whenever a page opens. After an
+   "open-fresh" message the next page is asked of the server itself, whatever it answers: the way through a challenge
+   page. Only that one, so a refresh brings the saved page back. */
+let freshOnce = false;
+async function openPage(req) {
+  const fresh = freshOnce;
+  freshOnce = false;
   const cache = await caches.open(CACHE);
   const saved = await cache.match("/books");
-  const fresh = url.searchParams.has("fresh");
   if (saved && !fresh && !saved.headers.has("X-ElvenReader-Local")) return saved;
   const res = await fetch(req).catch(() => null);
   if (res && res.type === "opaqueredirect") return res;
@@ -57,7 +60,7 @@ self.addEventListener("fetch", (event) => {
   if (url.pathname.startsWith("/api/") || url.pathname === "/sw.js") return;
 
   if ((req.mode === "navigate" && url.pathname === "/") || url.pathname === "/books" || url.pathname.startsWith("/books/")) {
-    event.respondWith(openPage(req, url));
+    event.respondWith(openPage(req));
     return;
   }
 
@@ -605,6 +608,11 @@ async function cancelDownload(bookId) {
 
 self.addEventListener("message", (event) => {
   const msg = event.data || {};
+  if (msg.type === "open-fresh") {
+    freshOnce = true;
+    if (event.ports && event.ports[0]) event.ports[0].postMessage({ ok: true });
+    return;
+  }
   if (msg.type === "offline-ping") {
     if (event.ports && event.ports[0]) {
       event.ports[0].postMessage({ ok: true, cache: CACHE });

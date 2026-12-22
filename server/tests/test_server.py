@@ -134,9 +134,13 @@ async function open(path) {
   }
   assert.equal(await open("/api/me"), undefined);
   answer = () => theirs("challenge", 403);
-  assert.equal(await open("/books?fresh=1"), "challenge");
+  const askServer = () => handlers.message({ data: { type: "open-fresh" } });
+  askServer();
+  assert.equal(await open("/books"), "challenge");
+  assert.equal(await open("/books"), "page"); store.set("/books", ours("page"));  // a refresh: the saved page again
   answer = () => theirs("tunnel error", 530);
-  assert.equal(await open("/books?fresh=1"), "page");
+  askServer();
+  assert.equal(await open("/books"), "page");
   store.set("/books", ours("old token", 200, { "X-ElvenReader-Local": "1" }));
   answer = () => ours("new token", 200, { "X-ElvenReader-Local": "1" });
   assert.equal(await open("/books"), "new token");
