@@ -2,6 +2,7 @@
 
 The site runs in a Windows 11 VM on this PC. The PC itself keeps only the git repo (code, tests) and the
 scripts here. The VM has the books, voices, settings, models and engine environments; it has no git.
+To install the server directly on a PC instead, see [docs/setup.md](../docs/setup.md).
 
 ```
 Browser ──> this PC :3950 ── port forward ──> VM 192.168.250.10:3950 (ElvenReader, RTX 5080 via GPU-P)
@@ -10,13 +11,20 @@ VM ──> 192.168.250.1:7777 ── port forward ──> 10.8.0.4:7777 (170HX l
 
 | Script | What it does |
 |---|---|
-| `deploy.ps1` | Copies this working tree's code (no `.git`, `deployment\`, data or models) into `C:\ElvenReader` in the VM, replacing only the files that differ. The site stays up unless the change needs a restart: the page (`web\`) and files outside the server package go live at once (open pages offer to reload). Python code restarts only the server process (about 15 s down): the speech model's worker keeps running, and the restarted server takes it over with the model still loaded (unless the engine code under `engines\` changed). `pyproject.toml` also reinstalls the server's environment and restarts everything, workers too, as does `-Restart`. Run elevated. |
+| `deploy.ps1` | Copies this working tree's code (no `.git`, `deployment\`, data or models) into `C:\ElvenReader` in the VM, replacing only the files that differ. The site stays up unless the change needs a restart: the page (`web\`) and files outside the server package go live at once ([how devices get it](#how-an-update-reaches-devices)). Python code restarts only the server process (about 15 s down): the speech model's worker keeps running, and the restarted server takes it over with the model still loaded (unless the engine code under `engines\` changed). `pyproject.toml` also reinstalls the server's environment and restarts everything, workers too, as does `-Restart`. Run elevated. |
 | `build-vm.ps1` | How the VM was made: Windows 11 Pro applied from the official ISO onto a VHDX, the host's NVIDIA driver copied in for GPU-P, an unattended local account, Gen 2 + Secure Boot + vTPM, a GPU partition. Edit the paths and `$NvDir` (the driver folder under `DriverStore\FileRepository`) first. |
 | `wg-watchdog.ps1`, `install-watchdog.ps1` | Keep the 170HX tunnel up: a SYSTEM task at boot and every 5 minutes restarts or reinstalls it, removing adapters a crash left behind (what took it down on Nov 20, 2026). |
 | `gpu-driver-sync.ps1`, `install-gpu-driver-sync.ps1` | Keep the VM's GPU driver matching the host's: a SYSTEM task at boot and every 30 minutes. After a host NVIDIA driver update it shuts the VM down, copies the new driver package and NVIDIA's libraries into its disk offline, and starts it again (`-DryRun` only reports). Log: `C:\ProgramData\ElvenReaderGpuSync\gpu-driver-sync.log`. |
 | `configure-guest.ps1`, `cloudflared-update.ps1`, `lock-guest-acls.ps1` | Make the VM look after itself: Windows Update installs and restarts at 03:00 only and never installs drivers; cloudflared (which doesn't update itself on Windows) is updated daily at 04:30 to Cloudflare's latest signed release, when there is one. Also: the server account may change only `server\data` and the model caches (`models\hf`, `modelscope`, `torch`, `work`), not the code, its environments, `C:\Tools`, or the folders deploys and updates are staged in (so a compromised server can't plant something an administrator or SYSTEM runs later); and `local_admin` is turned off. Log in the VM: `C:\ProgramData\ElvenReaderMaint\cloudflared-update.log`. |
 | `install-vm-network-acl.ps1` | Keep the VM off the home network: Hyper-V rules on its network adapter (enforced by the host, out of the VM's reach) block all private address ranges both ways, except the site forwarded from the host (TCP 3950) and analysis forwarded to the 170HX (TCP 7777 on the host). The internet stays reachable. `-Remove` takes them off. |
 | `install-cloudflared.ps1`, `check-public.ps1` | Put the site on the internet through a Cloudflare Tunnel (below), and check it from outside. |
+
+## How an update reaches devices
+
+Devices open the site from their saved copy first ([offline-first](../docs/how-it-works.md#the-website-and-offline-reading)),
+so a new version arrives in two steps: the browser fetches and saves the new page in the background, then the page
+reloads itself once. Seeing the old version for a moment after a deploy is normal. While the server restarts, open
+pages may switch to offline mode, and switch back by themselves.
 
 ## Public access: https://reader.example.com
 
@@ -46,7 +54,12 @@ Cloudflare, which serves `reader.example.com` over HTTPS with its own certificat
    - restarts the server and deletes the token file.
 5. Run `.\check-public.ps1 -PublicUrl https://reader.example.com -Token <a user token>`. It checks: a valid
    certificate, HTTP redirected to HTTPS, no token in the page, `/` redirects to `/books`, the API refuses requests without a
-   token, speech comes back as Opus, and Cloudflare doesn't cache it.
+   token, speech comes back as Opus, Cloudflare doesn't cache it, and the server's `X-ElvenReader` header gets through.
+
+**Keep the `X-ElvenReader` header:** every response from the server has it, and the site takes an error or a web page
+without it for an outage. That is how a Cloudflare error (1033 when the tunnel is down, 52x, a rate limit, a challenge)
+becomes offline mode instead of an error page. Don't add a Cloudflare rule that removes response headers. If the site
+always says it's offline while the server is up, check this first.
 
 **Turn it off:** `Stop-Service cloudflared` in the VM (and `Set-Service cloudflared -StartupType Disabled`),
 or delete the public hostname in the dashboard.
@@ -56,7 +69,8 @@ or delete the public hostname in the dashboard.
 **Limits:**
 - Cloudflare returns 524 for an answer that takes over 100 s; a line waiting behind a cold model load can hit
   this, and the reader asks again.
-- Uploads are limited by the server's 20 MB (Cloudflare Free allows 100 MB).
+- Uploads through Cloudflare are limited to 100 MB (Free plan). The server itself takes up to 2 GB: add bigger files from
+  the home network.
 
 **The VM** (`ElvenReader`): 8 vCPU, 8 GB, 200 GB on `E:\Hyper-V\ElvenReader`, starts and stops with
 the PC. 8 GB is enough with analysis on the 170HX. Measured during normal use (reading, two readers at once,
@@ -149,4 +163,5 @@ there are one-off setup and diagnosis leftovers; they can be deleted.
   170HX is busy, unreachable or restarting (asking again after 10 s, 20 s, 40 s... up to every 15 minutes), and goes
   on when it's back.
 - Cloudflare Access (Zero Trust) in front of the hostname would stop unauthenticated visitors at Cloudflare, before
-  anything reaches the VM; it costs everyone an email code once a month. Not set up.
+  anything reaches the VM; it costs everyone an email code once a month. Not set up. With it, a device whose session
+  ran out would show offline mode, and *Reload from the server* (the name menu) would bring up the login page.

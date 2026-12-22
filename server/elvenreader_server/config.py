@@ -98,7 +98,7 @@ class ServerConfig:
     # Pass 1 of the analysis: a reasoning model reads the whole book and builds a character
     # dossier (names, apparent age and form, speech style...), which pass 2 (llm_model) uses
     # to attribute lines. Empty (default) = skip pass 1: on our gold excerpts it lowered
-    # attribution accuracy (see README), so it is opt-in, e.g. "gpt-oss-20b-MXFP4.gguf".
+    # attribution accuracy (docs/experiments.md), so it is opt-in, e.g. "gpt-oss-20b-MXFP4.gguf".
     llm_dossier_model: str = ""
     llm_dossier_context: int = 24576
     # Words per pass-1 passage, and how hard the reasoning model thinks ("low", "medium", "high";
@@ -109,7 +109,7 @@ class ServerConfig:
     llm_label_thinking: bool = False
     # Context for each labelling call: words of the story just before the passage, and how many
     # earlier attributions are shown. 600 / 12 (default) scored about 5 points higher than the
-    # old 0 / 6 on our hardest gold excerpts for ~7% more time (README); 0 / 6 = the old fast pass.
+    # old 0 / 6 on our hardest gold excerpts for ~7% more time (docs/experiments.md); 0 / 6 = the old fast pass.
     llm_label_context_words: int = 600
     llm_label_recent_lines: int = 12
     # Words of the story just after the passage (speech tags and replies there show who said its last lines).

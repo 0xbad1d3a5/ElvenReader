@@ -10,13 +10,16 @@ function Fetch($path, [hashtable]$h = @{}) {
     $r = (curl.exe @ca "$u$path") -split " "
     [pscustomobject]@{ Code = [int]$r[0]; Ssl = $r[1]; Body = (Get-Content "$env:TEMP\cp.body" -Raw -ErrorAction SilentlyContinue); Headers = (Get-Content "$env:TEMP\cp.hdr" -Raw -ErrorAction SilentlyContinue) }
 }
-$r = Fetch "/api/ping"; Check "HTTPS with a valid certificate" ($r.Code -eq 200 -and $r.Ssl -eq "0") "HTTP $($r.Code), certificate check $($r.Ssl)"
+# The site takes an error or web page without this header for an outage, so nothing in between may remove it.
+function Marked($r) { [bool]($r.Headers -match "(?im)^x-elvenreader:\s*1") }
+$r = Fetch "/api/ping"; $pingMarked = Marked $r; Check "HTTPS with a valid certificate" ($r.Code -eq 200 -and $r.Ssl -eq "0") "HTTP $($r.Code), certificate check $($r.Ssl)"
 $r = curl.exe -s -o NUL -w "%{http_code} %{redirect_url}" -m 30 (($u -replace '^https', 'http') + "/books")
 Check "plain HTTP redirects to HTTPS" ($r -match '^30[18] https://') $r
-$r = Fetch "/books"; Check "reader page loads" ($r.Code -eq 200) "HTTP $($r.Code)"
+$r = Fetch "/books"; $pageMarked = Marked $r; Check "reader page loads" ($r.Code -eq 200) "HTTP $($r.Code)"
 Check "no token embedded in the page" ($r.Body -match 'const EMBEDDED_TOKEN = null;') ""
 $r = curl.exe -s -o NUL -w "%{http_code} %{redirect_url}" -m 30 "$u/"; Check "/ sends visitors to the library, not the links page" ($r -eq "302 $u/books") $r
 $r = Fetch "/api/books"; Check "API needs a token" ($r.Code -eq 401) "HTTP $($r.Code)"
+Check "X-ElvenReader header gets through" ($pingMarked -and $pageMarked -and (Marked $r)) "ping $pingMarked, page $pageMarked, 401 $(Marked $r)"
 $r = Fetch "/api/books" @{ Authorization = "Bearer $Token" }; Check "API works with a token" ($r.Code -eq 200) "HTTP $($r.Code)"
 '{"text":"Hello over the internet.","format":"opus"}' | Set-Content "$env:TEMP\cp.json" -Encoding ascii
 $r = curl.exe -s -o "$env:TEMP\cp.body" -D "$env:TEMP\cp.hdr" -w "%{http_code}" -m 120 -X POST -H "Authorization: Bearer $Token" -H "Content-Type: application/json" --data-binary "@$env:TEMP\cp.json" "$u/api/tts"

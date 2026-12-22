@@ -1,7 +1,7 @@
 """Can a fast quotation-attribution model flag the LLM's mistakes? (ModernBookNLP as a second opinion)
 
 Two steps, because ModernBookNLP needs its own environment
-(D:\\Dev\\ElvenReader\\models\\venvs\\booknlp, see the README):
+(D:\\Dev\\ElvenReader\\models\\venvs\\booknlp; results: docs/experiments.md):
 
     # 1. ModernBookNLP's speaker for every gold quotation (run with the booknlp venv's python,
     #    from a folder that has an "examples" subfolder; PYTHONUTF8=1)

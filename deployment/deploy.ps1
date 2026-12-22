@@ -1,6 +1,6 @@
 # Deploys this working tree's code (not deployment\ itself) to the ElvenReader VM: no .git, no data, no models. The VM keeps its own data
 # (server\data), models and environments. Only files that differ are replaced, and the site stays up unless the change needs a restart:
-#   - the page (server\elvenreader_server\web\) and files outside the server package (README, scripts, engine-locks, tests) go live
+#   - the page (server\elvenreader_server\web\) and files outside the server package (README, docs, scripts, engine-locks, tests) go live
 #     without a restart; open pages show "ElvenReader was updated - tap to reload";
 #   - Python code (server\elvenreader_server\) restarts only the server process (about 15-20 s down): the speech model's worker
 #     keeps running and the restarted server takes it over, so no model reload (unless the engine code itself changed). server\
