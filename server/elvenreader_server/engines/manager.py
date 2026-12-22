@@ -220,6 +220,14 @@ def _kill(pid: int, proc: asyncio.subprocess.Process | None = None) -> None:
         pass
 
 
+def _discard(path: Path) -> None:
+    """Deletes a file if Windows lets us: whoever wrote it may still have it open for a moment."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def _free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -511,8 +519,9 @@ class EngineManager:
         logs = self.state_dir or cwd
         logs.mkdir(parents=True, exist_ok=True)
         log_path = logs / f"worker-{slot}.log"
-        ready = logs / f"worker-{slot}.ready"
-        ready.unlink(missing_ok=True)
+        for old in logs.glob(f"worker-{slot}*.ready"):
+            _discard(old)
+        ready = logs / f"worker-{slot}-{secrets.token_hex(4)}.ready"  # its own name: an old one may be undeletable
         flags = 0x08000000 if sys.platform == "win32" else 0  # CREATE_NO_WINDOW
         with open(log_path, "ab") as log:
             log.write(f"\n--- {time.strftime('%Y-%m-%d %H:%M:%S')} starting {spec.id}\n".encode())
@@ -531,7 +540,7 @@ class EngineManager:
                 tail = [l for l in _log_tail(log_path) if l.strip()][-3:]
                 raise EngineError(f"{spec.label} worker didn't start" + (": " + " | ".join(tail) if tail else ""), 503)
             await asyncio.sleep(0.02)
-        ready.unlink(missing_ok=True)
+        _discard(ready)
         try:
             reader, writer = await _connect(port, secret)
         except (OSError, asyncio.TimeoutError) as exc:

@@ -4,6 +4,7 @@ import dataclasses
 import json
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -536,6 +537,27 @@ async def test_load_times_survive_a_restart_for_the_banner(tmp_path):
     for _ in range(3):
         again._remember_load("main", "fake", 10.0)
     assert json.loads(path.read_text(encoding="utf-8"))["main"]["fake"] == [10.0, 10.0, 10.0]
+
+
+async def test_a_worker_starts_while_windows_keeps_its_ready_file_locked(tmp_path, monkeypatch):
+    unlink, locked = Path.unlink, []
+
+    def locked_unlink(self, *args, **kwargs):
+        if self.suffix == ".ready" and self.exists():
+            locked.append(self)
+            raise PermissionError(13, "The process cannot access the file because it is being used by another process")
+        return unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", locked_unlink)
+    manager = EngineManager(SPECS, tmp_path)
+    try:
+        await manager.preload("fake")
+        assert locked and manager.active == "fake"
+        await manager.unload()
+        await manager.preload("fake")  # the file left behind doesn't pass for the new worker's
+        assert manager.active == "fake" and len(set(locked)) == 2
+    finally:
+        await manager.close()
 
 
 async def test_a_restarted_server_takes_over_the_worker_with_its_model(tmp_path):

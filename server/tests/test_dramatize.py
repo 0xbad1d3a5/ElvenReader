@@ -265,12 +265,11 @@ async def test_books_can_be_analysed_on_an_inference_server(aiohttp_client, aioh
 
 async def test_a_failed_analysis_is_tried_again_until_it_is_done(aiohttp_client, tmp_path, monkeypatch):
     """Nothing fails an analysis for good: it waits (backing off) and goes on where it stopped."""
-    monkeypatch.setattr(dz, "REMOTE_RETRY_FIRST_S", 0.3)
-    fails, waiting = [2], []
+    monkeypatch.setattr(dz, "REMOTE_RETRY_FIRST_S", 0.05)
+    waiting = []
 
     async def flaky(self, session, system, user, schema, *a, **k):
-        if fails[0]:
-            fails[0] -= 1
+        if not waiting:  # until the wait has been seen below
             raise dz.LlmError("No local LLM configured")
         return {**{key: [] for key in schema["properties"]}, "_usage": {}}
 
@@ -281,9 +280,10 @@ async def test_a_failed_analysis_is_tried_again_until_it_is_done(aiohttp_client,
         s = await (await c.get("/api/books/book1/script", headers=AUTH)).json()
         assert s["status"] != "error", s
         if "trying again" in s["detail"]:
+            if not waiting:
+                cur = (await (await c.get("/api/queue", headers=AUTH)).json())["current"]
+                assert cur["failed"] >= 1 and cur["elapsed_s"] >= 0 and "No local LLM" in cur["last_failure"], cur
             waiting.append(s)
-            cur = (await (await c.get("/api/queue", headers=AUTH)).json())["current"]
-            assert cur["failed"] >= 1 and cur["elapsed_s"] >= 0 and "No local LLM" in cur["last_failure"], cur
         if s["status"] == "done":
             break
         await asyncio.sleep(0.05)
