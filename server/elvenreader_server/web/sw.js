@@ -31,17 +31,22 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith("/api/") || url.pathname === "/sw.js") return;
 
-  if (req.mode === "navigate" || url.pathname === "/books" || url.pathname.startsWith("/books/")) {
+  if ((req.mode === "navigate" && url.pathname === "/") || url.pathname === "/books" || url.pathname.startsWith("/books/")) {
     event.respondWith(
       fetch(req)
-        .then((res) => {
-          if (res && res.ok) {
+        .catch(() => null)
+        .then(async (res) => {
+          // A tunnel outage returns an HTTP error page rather than rejecting fetch.
+          if (!res || res.status >= 500) {
+            const shell = await caches.match("/books", { cacheName: CACHE });
+            return shell || res || Response.error();
+          }
+          if (res.ok) {
             const copy = res.clone();
             caches.open(CACHE).then((c) => c.put("/books", copy)).catch(() => {});
           }
           return res;
         })
-        .catch(() => caches.open(CACHE).then((c) => c.match("/books")).then((r) => r || Response.error()))
     );
     return;
   }

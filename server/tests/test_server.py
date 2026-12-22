@@ -2,6 +2,8 @@ import asyncio
 import contextlib
 import dataclasses
 import json
+import shutil
+import subprocess
 
 import pytest
 
@@ -66,6 +68,38 @@ async def test_pwa_shell_assets_are_public(client):
     assert sw.status == 200 and sw.headers.get("Service-Worker-Allowed") == "/"
     sw_body = await sw.text()
     assert "elvenreader-shell-" in sw_body and "/books" in sw_body and '"/api/"' in sw_body
+
+
+async def test_reader_falls_back_on_tunnel_outage(client):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("needs Node.js to run the service worker")
+    worker = await (await client.get("/sw.js")).text()
+    harness = """
+const assert = require("node:assert/strict");
+const handlers = {};
+const self = { location: { origin: "https://reader.test" }, addEventListener: (k, fn) => handlers[k] = fn };
+const shell = { status: 200 };
+const caches = { match: async path => path === "/books" ? shell : undefined };
+async function navigate(path, status) {
+  const request = { url: self.location.origin + path, method: "GET", mode: "navigate" };
+  globalThis.fetch = async () => ({ status, ok: false });
+  let response;
+  handlers.fetch({ request, respondWith: r => { response = r; } });
+  return response;
+}
+"""
+    checks = """
+(async () => {
+  assert.equal(await navigate("/", 530), shell);
+  assert.equal(await navigate("/books/demo", 502), shell);
+  assert.equal((await navigate("/books", 403)).status, 403);
+  assert.equal(await navigate("/api/me", 530), undefined);
+  caches.match = async () => undefined;
+  assert.equal((await navigate("/", 530)).status, 530);
+})().catch(err => { console.error(err); process.exitCode = 1; });
+"""
+    subprocess.run([node, "-"], input=harness + worker + checks, encoding="utf-8", check=True, timeout=10)
 
 
 @pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer nope"}, {"Authorization": TOKEN}])

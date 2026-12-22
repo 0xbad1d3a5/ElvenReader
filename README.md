@@ -11,6 +11,9 @@ at home or away. No cloud service: a PC server plus its website.
 * **The website** (`http://<PC>:3950/books`) is the library and reader: add EPUBs, read along
   while it plays with every character's voice, correct speakers, edit voices. It works on any
   device on your network or your own VPN.
+* **Offline reading:** sign in over HTTPS (or localhost) and use **Offline** on a book to save
+  text or text with narrator audio. If the connection or Cloudflare Tunnel goes down, open the
+  same site in the same browser profile to use your saved books. A first visit needs a connection.
 
 ```mermaid
 flowchart LR
