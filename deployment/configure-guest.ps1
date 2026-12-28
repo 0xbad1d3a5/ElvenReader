@@ -6,7 +6,7 @@
 # again. local_admin takes effect when the server next restarts.
 param(
     [string]$VMName = "ElvenReader",
-    [string]$Credential = "E:\Hyper-V\ElvenReader\guest-credential.xml",
+    [string]$Credential = "D:\Hyper-V\ElvenReader\guest-credential.xml",
     [int]$UpdateHour = 3
 )
 $ErrorActionPreference = "Stop"

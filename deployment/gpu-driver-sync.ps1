@@ -7,7 +7,7 @@
 #   -DryRun: only report what would happen (the VM keeps running).
 param(
     [string]$VMName = "ElvenReader",
-    [string]$StateFile = "E:\Hyper-V\ElvenReader\gpu-driver.txt",
+    [string]$StateFile = "D:\Hyper-V\ElvenReader\gpu-driver.txt",
     [switch]$DryRun
 )
 $ErrorActionPreference = "Stop"

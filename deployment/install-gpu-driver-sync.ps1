@@ -1,6 +1,6 @@
 # Installs the GPU driver sync (gpu-driver-sync.ps1) on the host: a SYSTEM task at boot and every 30 minutes. Run
 # elevated. The VM's current driver is recorded as synced, so this changes nothing until the host's driver updates.
-param([string]$StateFile = "E:\Hyper-V\ElvenReader\gpu-driver.txt")
+param([string]$StateFile = "D:\Hyper-V\ElvenReader\gpu-driver.txt")
 $ErrorActionPreference = "Stop"
 $dir = "C:\Program Files\ElvenReaderGpuSync"
 New-Item -ItemType Directory -Force $dir | Out-Null

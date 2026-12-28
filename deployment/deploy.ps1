@@ -10,10 +10,10 @@
 # engine-locks\, run setup-engines.ps1 in the VM.
 #   .\deploy.ps1
 #   .\deploy.ps1 -Restart
-#   .\deploy.ps1 -VMName ElvenReader -Credential E:\Hyper-V\ElvenReader\guest-credential.xml
+#   .\deploy.ps1 -VMName ElvenReader -Credential D:\Hyper-V\ElvenReader\guest-credential.xml
 param(
     [string]$VMName = "ElvenReader",
-    [string]$Credential = "E:\Hyper-V\ElvenReader\guest-credential.xml",
+    [string]$Credential = "D:\Hyper-V\ElvenReader\guest-credential.xml",
     [int]$WaitSeconds = 600,
     [switch]$Restart
 )

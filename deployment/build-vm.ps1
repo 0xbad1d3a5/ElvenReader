@@ -2,7 +2,7 @@
 # Windows is applied straight onto the VHDX (no installer UI), the host's NVIDIA driver is copied in the way GPU-P
 # needs (HostDriverStore), and an unattend file makes a local account and skips OOBE. Logs to build-vm.log.
 $ErrorActionPreference = "Stop"
-$Dir   = "E:\Hyper-V\ElvenReader"
+$Dir   = "D:\Hyper-V\ElvenReader"
 $Name  = "ElvenReader"
 $Iso   = Join-Path $Dir "Win11_26H2_x64_en-us.iso"
 $Vhdx  = Join-Path $Dir "$Name.vhdx"

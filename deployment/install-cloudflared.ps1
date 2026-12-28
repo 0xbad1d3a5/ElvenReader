@@ -5,9 +5,9 @@
 param(
     [Parameter(Mandatory)][string]$PublicUrl,
     [string]$VMName = "ElvenReader",
-    [string]$Credential = "E:\Hyper-V\ElvenReader\guest-credential.xml",
-    [string]$TokenFile = "E:\Hyper-V\ElvenReader\cloudflared-token.txt",
-    [string]$Msi = "E:\Hyper-V\ElvenReader\cloudflared-windows-amd64.msi"
+    [string]$Credential = "D:\Hyper-V\ElvenReader\guest-credential.xml",
+    [string]$TokenFile = "D:\Hyper-V\ElvenReader\cloudflared-token.txt",
+    [string]$Msi = "D:\Hyper-V\ElvenReader\cloudflared-windows-amd64.msi"
 )
 $ErrorActionPreference = "Stop"
 $raw = Get-Content $TokenFile -Raw

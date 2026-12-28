@@ -42,7 +42,7 @@ Cloudflare, which serves `reader.example.com` over HTTPS with its own certificat
 **Setup:**
 1. In the Cloudflare dashboard, go to **Networking → Tunnels** (Ctrl K, "Tunnels"). Create a tunnel (Cloudflared)
    named `ElvenReader`. Save the `eyJ...` token from its install command (the whole command is fine) to
-   `E:\Hyper-V\ElvenReader\cloudflared-token.txt`. Don't run the command on the host.
+   `D:\Hyper-V\ElvenReader\cloudflared-token.txt`. Don't run the command on the host.
 2. On the tunnel, go to **Routes → Add route → Published application**: `reader` / `example.com`, service
    `http://localhost:3950`. This creates the `reader` CNAME in DNS; don't add a DNS record by hand (a record
    without the route only gives errors).
@@ -72,7 +72,7 @@ or delete the public hostname in the dashboard.
 - Uploads through Cloudflare are limited to 100 MB (Free plan). The server itself takes up to 2 GB: add bigger files from
   the home network.
 
-**The VM** (`ElvenReader`): 8 vCPU, 8 GB, 200 GB on `E:\Hyper-V\ElvenReader`, starts and stops with
+**The VM** (`ElvenReader`): 8 vCPU, 8 GB, 200 GB on `D:\Hyper-V\ElvenReader`, starts and stops with
 the PC. 8 GB is enough with analysis on the 170HX. Measured during normal use (reading, two readers at once,
 browsing, voice design): 4.1-5.2 GB free and no paging. The speech worker holds 2.2 GB of RAM after loading
 (4.5 GB at its peak while loading) and Windows trims it to about 0.3 GB with no slowdown. Windows itself takes
@@ -90,7 +90,7 @@ standard user `elvenreader` from the scheduled task "ElvenReader server" at star
 `llm_remote_url` is `http://192.168.250.1:7777/v1`.
 
 **Credentials**: `guest-credential.xml` (the VM's admin, `eradmin`) and `service-credential.xml` (`elvenreader`)
-in `E:\Hyper-V\ElvenReader`, encrypted for the host user who made them (DPAPI). Never in the repo.
+in `D:\Hyper-V\ElvenReader`, encrypted for the host user who made them (DPAPI). Never in the repo.
 
 **Unattended:** nothing needs anyone signed in or watching.
 - The PC never sleeps on AC power. The VM starts and stops with it, and the server and `cloudflared` start in the VM
@@ -104,7 +104,7 @@ in `E:\Hyper-V\ElvenReader`, encrypted for the host user who made them (DPAPI). 
   `server\data` in the VM (books, voices, settings).
 
 **Maintenance**: Hyper-V Manager → Connect (sign in as `ELVENREADER\eradmin`), or
-`Enter-PSSession -VMName ElvenReader -Credential (Import-Clixml E:\Hyper-V\ElvenReader\guest-credential.xml)`.
+`Enter-PSSession -VMName ElvenReader -Credential (Import-Clixml D:\Hyper-V\ElvenReader\guest-credential.xml)`.
 A host NVIDIA driver update is copied into the VM by the GPU driver sync task (above). After
 changing `server\engine-locks\`, run `setup-engines.ps1` in the VM.
 
@@ -113,14 +113,14 @@ changing `server\engine-locks\`, run `setup-engines.ps1` in the VM.
 **On the PC (host)**
 | Piece | What it is |
 |---|---|
-| Hyper-V VM `ElvenReader` | `E:\Hyper-V\ElvenReader`; starts and stops with the PC; GPU partition of the RTX 5080 |
+| Hyper-V VM `ElvenReader` | `D:\Hyper-V\ElvenReader`; starts and stops with the PC; GPU partition of the RTX 5080 |
 | Switch `ElvenReader-NAT` + NetNat | Internal network 192.168.250.0/24 (host .1, VM .10) |
 | Port forwards (`iphlpsvc`) | `0.0.0.0:3950` → VM :3950 (the home network); `192.168.250.1:7777` → 10.8.0.4:7777 (170HX `llama-swap-queue`) |
 | Firewall rules | "ElvenReader server (TCP 3950)" inbound; "ElvenReader VM to 170HX" (only the VM may reach :7777) |
 | VM network rules | Hyper-V extended ACLs on the VM's adapter: no private addresses either way except TCP 3950 in and 7777 out to the host (`install-vm-network-acl.ps1`) |
 | WireGuard tunnel `170HX` | Service `WireGuardTunnel$170HX`, to the 170HX at 10.8.0.4 |
 | Task "WireGuard 170HX watchdog" | SYSTEM, boot + every 5 min; `C:\Program Files\WireGuardWatchdog`; log `C:\ProgramData\WireGuardWatchdog` |
-| Task "ElvenReader GPU driver sync" | SYSTEM, boot + every 30 min; `C:\Program Files\ElvenReaderGpuSync`; log `C:\ProgramData\ElvenReaderGpuSync`; last synced driver in `E:\Hyper-V\ElvenReader\gpu-driver.txt` |
+| Task "ElvenReader GPU driver sync" | SYSTEM, boot + every 30 min; `C:\Program Files\ElvenReaderGpuSync`; log `C:\ProgramData\ElvenReaderGpuSync`; last synced driver in `D:\Hyper-V\ElvenReader\gpu-driver.txt` |
 | Task "ElvenReader VM priority" | SYSTEM, whenever a VM starts (Hyper-V-Worker event 18500): the VM's `vmmem` below normal priority; `C:\Program Files\ElvenReaderVmPriority` (`install-vm-priority.ps1`) |
 | Power | Never sleeps or hibernates on AC |
 | Windows Update | Restarts the PC (and so the site) only outside its active hours (16:00-10:00) |
@@ -152,9 +152,9 @@ changing `server\engine-locks\`, run `setup-engines.ps1` in the VM.
 tokens are with their profiles in `server\data`; the tunnel token is in the VM's `C:\ProgramData\cloudflared`; the
 VM's passwords are in `guest-credential.xml` / `service-credential.xml` (DPAPI, this PC's user only).
 
-**Files in `E:\Hyper-V\ElvenReader`:** the VM, the two credential files, `gpu-driver.txt`, the Windows ISO and the
-cloudflared MSI (to rebuild), and `deploy-run.ps1` (runs `deploy.ps1` elevated with a log). The other `*.ps1` / `*.log`
-there are one-off setup and diagnosis leftovers; they can be deleted.
+**Files in `D:\Hyper-V\ElvenReader`:** the VM, the two credential files, `gpu-driver.txt`, the cloudflared MSI, and
+`deploy-run.ps1` (runs `deploy.ps1` elevated with a log). To rebuild the VM, download the Windows 11 ISO there again
+under the name in `build-vm.ps1`.
 
 **Not automatic / open**
 - **Backups:** none. `server\data` exists only in the VM's disk.
