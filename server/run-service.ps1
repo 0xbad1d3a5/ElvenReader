@@ -4,6 +4,7 @@ $ErrorActionPreference = "Continue"
 Set-Location $PSScriptRoot
 $python = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
 $log = Join-Path $PSScriptRoot "data\service.log"
+New-Item -ItemType Directory -Force (Split-Path $log) | Out-Null  # a new install has no data folder yet
 if (-not (Test-Path $python)) {
     & "$PSScriptRoot\run-server.ps1" --help | Out-Null  # creates the virtual environment
 }

@@ -116,7 +116,11 @@ if (-not $result.Restarted) { Write-Host "Deployed without a restart: the site s
 Write-Host "Restarted the server; waiting for it..."
 $t0 = Get-Date
 while (((Get-Date) - $t0).TotalSeconds -lt $WaitSeconds) {
-    try { $v = (Invoke-RestMethod http://127.0.0.1:3950/api/ping -TimeoutSec 3).version; Write-Host "Up ($v) after $([int]((Get-Date) - $t0).TotalSeconds) s."; exit 0 }
-    catch { Start-Sleep 3 }
+    # Asked inside the VM: this PC's port 3950 is forwarded to the real VM, whichever one was deployed to.
+    $v = Invoke-Command -VMName $VMName -Credential $cred -ErrorAction SilentlyContinue -ScriptBlock {
+        try { (Invoke-RestMethod http://127.0.0.1:3950/api/ping -TimeoutSec 3).version } catch { }
+    }
+    if ($v) { Write-Host "Up ($v) after $([int]((Get-Date) - $t0).TotalSeconds) s."; exit 0 }
+    Start-Sleep 3
 }
 throw "The server did not answer within $WaitSeconds s: check C:\ElvenReader\server\data\service.log in the VM."

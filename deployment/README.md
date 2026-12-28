@@ -12,12 +12,38 @@ VM ──> 192.168.250.1:7777 ── port forward ──> 10.8.0.4:7777 (170HX l
 | Script | What it does |
 |---|---|
 | `deploy.ps1` | Copies this working tree's code (no `.git`, `deployment\`, data or models) into `C:\ElvenReader` in the VM, replacing only the files that differ. The site stays up unless the change needs a restart: the page (`web\`) and files outside the server package go live at once ([how devices get it](#how-an-update-reaches-devices)). Python code restarts only the server process (about 15 s down): the speech model's worker keeps running, and the restarted server takes it over with the model still loaded (unless the engine code under `engines\` changed). `pyproject.toml` also reinstalls the server's environment and restarts everything, workers too, as does `-Restart`. Run elevated. |
-| `build-vm.ps1` | How the VM was made: Windows 11 Pro applied from the official ISO onto a VHDX, the host's NVIDIA driver copied in for GPU-P, an unattended local account, Gen 2 + Secure Boot + vTPM, a GPU partition. Edit the paths and `$NvDir` (the driver folder under `DriverStore\FileRepository`) first. |
+| `build-vm.ps1` | How the VM was made: Windows 11 Pro applied from the official ISO onto a VHDX, the host's NVIDIA driver copied in for GPU-P, an unattended local account, Gen 2 + Secure Boot + vTPM, a GPU partition. `-Name`, `-Dir` and `-Iso` make another VM next to the real one. |
+| `setup-guest.ps1` | Makes a new VM ready for `deploy.ps1`: fixed address, Visual C++ runtime, uv, ffmpeg, the server's account and its startup task. With `-Engines`, after the first deploy: the speech engines and their weights. |
 | `wg-watchdog.ps1`, `install-watchdog.ps1` | Keep the 170HX tunnel up: a SYSTEM task at boot and every 5 minutes restarts or reinstalls it, removing adapters a crash left behind (what took it down on Nov 20, 2026). |
 | `gpu-driver-sync.ps1`, `install-gpu-driver-sync.ps1` | Keep the VM's GPU driver matching the host's: a SYSTEM task at boot and every 30 minutes. After a host NVIDIA driver update it shuts the VM down, copies the new driver package and NVIDIA's libraries into its disk offline, and starts it again (`-DryRun` only reports). Log: `C:\ProgramData\ElvenReaderGpuSync\gpu-driver-sync.log`. |
 | `configure-guest.ps1`, `cloudflared-update.ps1`, `lock-guest-acls.ps1` | Make the VM look after itself: Windows Update installs and restarts at 03:00 only and never installs drivers; cloudflared (which doesn't update itself on Windows) is updated daily at 04:30 to Cloudflare's latest signed release, when there is one. Also: the server account may change only `server\data` and the model caches (`models\hf`, `modelscope`, `torch`, `work`), not the code, its environments, `C:\Tools`, or the folders deploys and updates are staged in (so a compromised server can't plant something an administrator or SYSTEM runs later); and `local_admin` is turned off. Log in the VM: `C:\ProgramData\ElvenReaderMaint\cloudflared-update.log`. |
 | `install-vm-network-acl.ps1` | Keep the VM off the home network: Hyper-V rules on its network adapter (enforced by the host, out of the VM's reach) block all private address ranges both ways, except the site forwarded from the host (TCP 3950) and analysis forwarded to the 170HX (TCP 7777 on the host). The internet stays reachable. `-Remove` takes them off. |
 | `install-cloudflared.ps1`, `check-public.ps1` | Put the site on the internet through a Cloudflare Tunnel (below), and check it from outside. |
+
+## Building the VM again
+
+From an elevated PowerShell in `deployment\`, with Hyper-V on. It takes about 15 minutes to a running site, plus the
+downloads. Tried from nothing on Dec 28, 2026.
+
+1. Download the [Windows 11 ISO](https://www.microsoft.com/software-download/windows11) in a browser (Microsoft blocks
+   scripts), and check its SHA-256 against the one on that page.
+2. `.\build-vm.ps1 -Iso <path>`
+3. `.\setup-guest.ps1`
+4. `.\deploy.ps1`: the site answers now, without speech.
+5. `.\setup-guest.ps1 -Engines`: about 25 GB of downloads. The first time the speech model loads it also fetches
+   SenseVoice from ModelScope; if that hangs (a stalled `model.pt.incomplete` in `models\modelscope`), restart the
+   server with `.\deploy.ps1 -Restart`.
+6. `.\configure-guest.ps1`, then `.\install-vm-network-acl.ps1`. Before there is a tunnel, configure-guest.ps1's
+   cloudflared check says "failed"; that is all right.
+7. Put back `server\data` if you have a copy. Otherwise set `llm_backend`, `llm_remote_url`, `llm_remote_model` and
+   `llm_remote_owner` in the VM's `config.json`, and restart with `.\deploy.ps1 -Restart`.
+8. On the host, if they are gone: the port forwards and firewall rules, the tunnel (`install-cloudflared.ps1`), and
+   the tasks (`install-*.ps1`), all listed under [Inventory](#inventory-everything-this-deployment-is-made-of).
+   `Set-VM ElvenReader -AutomaticStartAction Start` starts the VM with the PC.
+
+To try a rebuild next to the real VM, pass `-Name ElvenReader-Test -Dir D:\Hyper-V\ElvenReader-Test` to build-vm.ps1;
+`-VMName`, `-Dir` and `-GuestIp 192.168.250.20` to setup-guest.ps1; and `-VMName` and `-Credential` to the others. The
+site is then at `http://192.168.250.20:3950`, from the host only.
 
 ## How an update reaches devices
 
@@ -153,8 +179,8 @@ tokens are with their profiles in `server\data`; the tunnel token is in the VM's
 VM's passwords are in `guest-credential.xml` / `service-credential.xml` (DPAPI, this PC's user only).
 
 **Files in `D:\Hyper-V\ElvenReader`:** the VM, the two credential files, `gpu-driver.txt`, the cloudflared MSI, and
-`deploy-run.ps1` (runs `deploy.ps1` elevated with a log). To rebuild the VM, download the Windows 11 ISO there again
-under the name in `build-vm.ps1`.
+`deploy-run.ps1` (runs `deploy.ps1` elevated with a log). To rebuild it, see
+[Building the VM again](#building-the-vm-again).
 
 **Not automatic / open**
 - **Backups:** none. `server\data` exists only in the VM's disk.

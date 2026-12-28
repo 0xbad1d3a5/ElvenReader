@@ -1,17 +1,28 @@
 # Builds the ElvenReader VM (GPU-P). Run elevated after Hyper-V is enabled and the PC restarted.
 # Windows is applied straight onto the VHDX (no installer UI), the host's NVIDIA driver is copied in the way GPU-P
 # needs (HostDriverStore), and an unattend file makes a local account and skips OOBE. Logs to build-vm.log.
+# Next: setup-guest.ps1. A second VM, to try a rebuild next to the real one:
+#   .\build-vm.ps1 -Name ElvenReader-Test -Dir D:\Hyper-V\ElvenReader-Test -Iso <path>
+param(
+    [string]$Name = "ElvenReader",
+    [string]$Dir = "D:\Hyper-V\ElvenReader",
+    [string]$Iso = (Join-Path $Dir "Win11_26H2_x64_en-us.iso")  # from microsoft.com/software-download/windows11
+)
 $ErrorActionPreference = "Stop"
-$Dir   = "D:\Hyper-V\ElvenReader"
-$Name  = "ElvenReader"
-$Iso   = Join-Path $Dir "Win11_26H2_x64_en-us.iso"
 $Vhdx  = Join-Path $Dir "$Name.vhdx"
 $User  = "eradmin"
-$NvDir = "nv_dispig.inf_amd64_cc526ccc3287f5cd"   # the RTX 5080's driver package (oem57.inf, 32.0.16.1088)
+$Computer = $Name.ToUpper()
+if ($Computer.Length -gt 15) { $Computer = $Computer.Substring(0, 15).TrimEnd("-") }  # Windows' limit
+New-Item -ItemType Directory -Force $Dir | Out-Null
 Start-Transcript -Path (Join-Path $Dir "build-vm.log") -Force | Out-Null
 try {
     if (-not (Get-Command New-VM -ErrorAction SilentlyContinue)) { throw "Hyper-V cmdlets missing: restart the PC first." }
     if (Get-VM -Name $Name -ErrorAction SilentlyContinue) { throw "VM $Name already exists." }
+    if (-not (Test-Path $Iso)) { throw "No Windows ISO at $Iso." }
+    # The NVIDIA driver package the host uses now (gpu-driver-sync.ps1 keeps the VM's copy matching it later).
+    $gpu = Get-CimInstance Win32_VideoController | Where-Object { $_.Name -match "NVIDIA" } | Select-Object -First 1
+    $NvDir = Split-Path (Split-Path (($gpu.InstalledDisplayDrivers -split ",")[0])) -Leaf
+    if ($NvDir -notlike "nv_disp*") { throw "can't find the host's NVIDIA driver package" }
 
     # Lets the (non-elevated) session manage this VM afterwards; takes effect at the next sign-in.
     $me = "$env:USERDOMAIN\$env:USERNAME"
@@ -22,7 +33,7 @@ try {
 
     # Guest account: random password, kept DPAPI-encrypted for this Windows user only.
     $pw = -join ((48..57) + (65..90) + (97..122) | Get-Random -Count 20 | ForEach-Object { [char]$_ })
-    New-Object PSCredential("$Name\$User", (ConvertTo-SecureString $pw -AsPlainText -Force)) |
+    New-Object PSCredential("$Computer\$User", (ConvertTo-SecureString $pw -AsPlainText -Force)) |
         Export-Clixml (Join-Path $Dir "guest-credential.xml")
 
     # Disk: GPT with EFI, MSR and Windows partitions.
@@ -65,7 +76,7 @@ try {
 <unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
   <settings pass="specialize">
     <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
-      <ComputerName>ELVENREADER</ComputerName>
+      <ComputerName>$Computer</ComputerName>
       <TimeZone>Pacific Standard Time</TimeZone>
     </component>
   </settings>
