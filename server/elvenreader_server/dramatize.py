@@ -4704,6 +4704,8 @@ async def run_cast(app: web.Application, book_id: str, engine: str, upgrade: set
         fresh.update(status=previous if previous != "casting" else "done", detail=detail)
         fresh.pop("auto_cast", None)
         store.save_script(book_id, fresh)
+    if ANALYZER_KEY in app:  # the analyzer found the book still casting: its narrator audio can be made now
+        app[ANALYZER_KEY].wake_narrator()
 
 
 async def cast(request: web.Request) -> web.Response:

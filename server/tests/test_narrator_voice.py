@@ -638,6 +638,43 @@ async def test_narrator_queue_reorder_persistence_and_preemption(aiohttp_client,
     assert fresh_analyzer._narrator_pending_books()[-1] == "b3"
 
 
+async def test_narrator_audio_starts_once_a_new_books_voices_are_made(aiohttp_client, tmp_path, monkeypatch):
+    """Casting goes on in the background after an analysis: the analyzer, idle by then, has to look again."""
+    import asyncio
+
+    from elvenreader_server import dramatize
+
+    add_narrator_voices(tmp_path)
+    app = make_app(make_cfg(tmp_path, default_voice="story", tts_remote_url="http://127.0.0.1:9/v1"), specs={"fake": FAKE_ENGINE})
+    store = app[DRAMA_STORE_KEY]
+    voiced = asyncio.Event()
+
+    async def cast_voices(*a, **kw):
+        return {"created": []}
+
+    async def voice_book_narrator(app, session, book_id, **kw):
+        s = store.script(book_id)
+        s["narrator_voiced"] = {"complete": True, "voice": s["base_narrator"]["voice"]}
+        store.save_script(book_id, s)
+        voiced.set()
+        return {"complete": True}
+
+    monkeypatch.setattr(dramatize, "cast_voices", cast_voices)
+    monkeypatch.setattr(narrator_voice, "voice_book_narrator", voice_book_narrator)
+    await aiohttp_client(app)
+    store.save_book(BOOK_ID, BOOK)
+    store.save_script(BOOK_ID, {
+        "status": "casting", "progress": 1.0, "detail": "", "model": "",
+        "characters": {"hero": {"name": "Hero", "gender": "male", "role": "main"}},
+        "lines": {}, "corrections": {}, "chunks_done": [], "narration": [],
+    })
+    await asyncio.sleep(0.3)
+    assert not voiced.is_set()
+
+    await dramatize.run_cast(app, BOOK_ID, "fake", background=True)
+    await asyncio.wait_for(voiced.wait(), 5)
+
+
 async def test_voice_book_narrator_batch_handles_zero_frame_wav_item(aiohttp_server, tmp_path, monkeypatch, caplog):
     import base64
     import logging
